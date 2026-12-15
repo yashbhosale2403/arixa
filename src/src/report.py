@@ -140,6 +140,18 @@ def _playbook(rule: str) -> list:
     return PLAYBOOK[max(keys, key=len)] if keys else []
 
 
+def next_steps(d: dict) -> list[dict]:
+    """What to do now about one detection: its playbook steps with the real IP or account filled in.
+    [{phase, text}]. Shown on the alert itself (dashboard, popup, browser, Slack/Discord) so the analyst
+    does not have to open the report to know the first move. Suggestions only - an analyst decides."""
+    steps = []
+    for phase, action, target in _playbook(d.get("rule") or ""):
+        value = d.get("source_ip") if target == "ip" else d.get("username") if target == "user" else None
+        label = {"ip": "IP", "user": "account"}.get(target)
+        steps.append({"phase": phase, "text": action + (f" ({label}: {value})" if value else "")})
+    return steps
+
+
 def response_actions(detections: list) -> list[dict]:
     """Suggested containment, eradication and recovery steps for these detections.
     One row per action: {phase, action, targets, rules}. Suggestions only - an analyst decides."""

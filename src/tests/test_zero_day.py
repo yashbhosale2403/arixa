@@ -202,3 +202,19 @@ def test_zero_day_chain_is_caught_without_any_signature():
     rules = _rules(dets)
     assert {"R11-rare-web-request", "R10-web-server-shell", "R13-new-outbound"} <= rules
     assert not any(r.startswith("R5-") for r in rules)          # no signature matched anything
+
+
+# --- attack map ----------------------------------------------------------------
+def test_web_shell_and_what_it_ran_are_one_connected_chain():
+    """web01's access log and its process log are the same machine: one node, one chain."""
+    from src import attack_map
+    shell = [_access(T0 + timedelta(seconds=i), "203.0.113.161", "GET", f"/images/avatar.php?cmd={c}")
+             for i, c in enumerate(["id", "uname", "hostname"])]
+    conn, dets = _case({"web01/access.log": shell,
+                        "web01/syslog": [_exec(T0, "web01", "sh", "www-data", "/usr/bin/dash"),
+                                         _exec(T0, "web01", "id", "www-data")]})
+    g = attack_map.attack_graph_data(conn, dets)
+    hosts = [n for n in g["nodes"] if n["kind"] == "host"]
+    assert len(hosts) == 1 and hosts[0]["label"].endswith("web01")
+    edges = {(e["from"].split(":")[0], e["to"].split(":")[0]) for e in g["edges"]}
+    assert edges == {("ip", "host"), ("host", "shell"), ("shell", "exec")}

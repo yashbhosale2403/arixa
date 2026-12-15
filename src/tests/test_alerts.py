@@ -111,3 +111,33 @@ def test_without_a_webhook_nothing_is_posted_but_alerts_are_still_tracked(posts)
     conn = _case(_detection())
     assert len(alerts.notify_new(conn, background=False)) == 1 and posts == []
     assert alerts.test()["ok"] is False
+
+
+# --- what to do now --------------------------------------------------------------
+def test_next_steps_fill_in_the_real_ip_and_account():
+    from src import report
+    steps = report.next_steps(_detection(rule="R1-brute-force", ip="198.51.100.4"))
+    assert steps[0] == {"phase": "Containment",
+                        "text": "Block the source IP at the firewall or with fail2ban. (IP: 198.51.100.4)"}
+    taken = dict(_detection(rule="R2-successful-brute-force"), username="deploy")
+    assert "(account: deploy)" in report.next_steps(taken)[0]["text"]
+    assert report.next_steps(_detection(rule="R0-made-up")) == []
+
+
+def test_every_rule_has_steps_to_take():
+    from src import detect, report
+    rules = {"R1-brute-force", "R2-successful-brute-force", "R3-web-scan", "R4-scan-then-exploit", "R5-webshell",
+             "R5-sqli", "R6-lateral-movement", "R7-privilege-escalation", "R8-T1003.008", "R9-distributed-brute-force",
+             "R10-web-server-shell", "R11-rare-web-request", "R12-new-login", "R12-odd-hour", "R12-new-process",
+             "R13-new-outbound"}
+    assert all(report.next_steps({"rule": r}) for r in rules), [r for r in rules if not report.next_steps({"rule": r})]
+    assert "R13" in detect.__doc__
+
+
+@pytest.mark.parametrize("kind", ["slack", "discord", "webhook"])
+def test_alert_messages_say_what_to_do_now(kind):
+    payload = alerts.build_payload([_detection(rule="R13-new-outbound", ip="198.51.100.23")], kind)
+    text = payload.get("text") or payload.get("content")
+    assert "Do now: Block the outside address at the firewall" in text and "(IP: 198.51.100.23)" in text
+    if kind == "webhook":
+        assert payload["alerts"][0]["next_steps"][0]["phase"] == "Containment"

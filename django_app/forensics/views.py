@@ -112,7 +112,7 @@ def analyst_required(view_func):
 SEV_COLOR = {"CRITICAL": "#EF4444", "HIGH": "#F97316", "WARN": "#EAB308", "INFO": "#64748B"}
 GRAPH_PALETTE = {
     "attacker": "#B91C1C", "internal": "#B45309", "host": "#1D4ED8", "shell": "#7C3AED",
-    "account": "#0F766E", "privileged": "#BE185D", "sev": SEV_COLOR,
+    "account": "#0F766E", "privileged": "#BE185D", "impact": "#B45309", "sev": SEV_COLOR,
     "border": "#334155",
     "text": "#94A3B8",
 }
@@ -223,6 +223,8 @@ def _short_label(label):
 def _get_case_context(conn, request=None):
     stats = database.stats(conn)
     detections = database.get_detections(conn)
+    for d in detections:                  # what to do now, shown on each alert
+        d["next_steps"] = report.next_steps(d)
     checks = evidence.verify(log=False)   # status only: a page view must not add custody lines
     all_ok = all(c["status"] == "OK" for c in checks)   # an empty case is "no evidence yet", not tampered
 
@@ -1032,7 +1034,8 @@ def api_alerts(request):
         "settings": alerts.settings(),
         "alerts": [{"key": alerts.detection_key(d), "severity": d["severity"], "title": d["title"],
                     "mitre": d.get("mitre"), "source_ip": d.get("source_ip"), "username": d.get("username"),
-                    "first_seen": d.get("first_seen")} for d in detections],
+                    "first_seen": d.get("first_seen"),
+                    "next_step": (report.next_steps(d) or [{}])[0].get("text")} for d in detections],
     })
 
 
@@ -1084,6 +1087,7 @@ def api_attack_graph_data(request):
         "shell": {"bg": "#2E1065", "border": "#A855F7", "text": "#E9D5FF", "icon": "🐚 "},
         "account": {"bg": "#042F2E", "border": "#14B8A6", "text": "#99F6E4", "icon": "👤 "},
         "privileged": {"bg": "#500724", "border": "#EC4899", "text": "#FBCFE8", "icon": "👑 "},
+        "impact": {"bg": "#422006", "border": "#D97706", "text": "#FED7AA", "icon": "🗄️ "},
     }
 
     nodes = []

@@ -101,8 +101,11 @@ def _line(d: dict) -> str:
     who = " · ".join(x for x in (d.get("source_ip") and f"from {d['source_ip']}",
                                  d.get("username") and f"user {d['username']}") if x)
     when = (d.get("first_seen") or "").replace("T", " ").replace("Z", " UTC")
+    from src import report          # here, not at the top: report is heavy and alerts runs in a thread
+    steps = report.next_steps(d)
     return f"[{d['severity']}] {d['title']} ({d.get('mitre') or d['rule']})" + (f" - {who}" if who else "") + \
-        (f" - first seen {when}" if when else "")
+        (f" - first seen {when}" if when else "") + \
+        (f"\n    Do now: {steps[0]['text']}" if steps else "")
 
 
 def build_payload(detections: list, kind: str, public_url: str = "", test: bool = False) -> dict:
@@ -126,8 +129,10 @@ def build_payload(detections: list, kind: str, public_url: str = "", test: bool 
         return {"text": text[:3000], "blocks": blocks}
     if kind == "discord":
         return {"content": text[:1990], "allowed_mentions": {"parse": []}}
-    return {"text": text, "alerts": [{k: d.get(k) for k in ("rule", "severity", "mitre", "title", "source_ip",
-                                                             "username", "first_seen", "last_seen")}
+    from src import report
+    return {"text": text, "alerts": [{**{k: d.get(k) for k in ("rule", "severity", "mitre", "title", "source_ip",
+                                                                "username", "first_seen", "last_seen")},
+                                      "next_steps": report.next_steps(d)}
                                      for d in shown]}
 
 

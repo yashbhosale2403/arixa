@@ -2639,3 +2639,15 @@ a.exp-row:focus-visible, .exp-chip:focus-visible { outline: 2px solid var(--acce
 
 /* Why the AI story fell back to the rule-based summary */
 .ai-why { margin: 0 0 12px; font-size: 0.82rem; border-left-color: var(--s-warn, #EAB308); }
+
+/* "What to do now": the playbook steps on each alert (from report.next_steps) */
+.det-next { margin-top: 6px; font-size: .78rem; line-height: 1.4; color: var(--text); background: rgba(59,130,246,.08);
+  border-left: 3px solid #3B82F6; border-radius: 4px; padding: 4px 8px; }
+.det-next-more { color: var(--muted); font-size: .72rem; }
+.det-steps { margin-top: 10px; background: rgba(59,130,246,.07); border: 1px solid rgba(59,130,246,.25); border-radius: 8px; padding: 8px 12px; }
+.det-steps-head { font-size: .74rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #3B82F6; margin-bottom: 4px; }
+.det-steps ol { margin: 0; padding-left: 18px; font-size: .82rem; line-height: 1.5; color: var(--text); }
+.det-phase { display: inline-block; font-size: .66rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em;
+  color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; margin-right: 4px; }
+.alert-toast .at-next { margin-top: 5px; font-size: .78rem; line-height: 1.35; color: var(--text); }
+.alert-toast .at-next b { color: #3B82F6; }

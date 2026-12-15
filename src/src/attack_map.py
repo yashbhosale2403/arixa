@@ -67,6 +67,22 @@ SHORT_LABELS = {"T1003.008": "read /etc/shadow", "T1136.001": "add user", "T1098
 R5_LABELS = {"R5-sqli": "SQL injection", "R5-lfi": "path traversal", "R5-cmdi": "command injection",
              "R5-xss": "XSS", "R5-log4shell": "Log4Shell"}
 
+# What each web exploit reaches *past* the web server, so the map shows the full
+# chain (attacker -> web01 -> asset -> data) instead of just two boxes.
+# Each entry: (node label, node kind, label on the edge into it).
+R5_IMPACT = {
+    "R5-sqli": [("app database", "impact", "injected query"),
+                ("user credentials\n(users table)", "impact", "dumped")],
+    "R5-lfi": [("files outside web root\n/etc/passwd", "impact", "path traversal"),
+               ("secrets & SSH keys", "impact", "read")],
+    "R5-cmdi": [("command execution\non web01", "shell", "injected command"),
+                ("server files & secrets", "impact", "read")],
+    "R5-xss": [("visitor's browser", "impact", "script runs"),
+               ("stolen session cookies", "impact", "sent to attacker")],
+    "R5-log4shell": [("command execution\non web01", "shell", "JNDI lookup"),
+                     ("outbound to attacker", "impact", "callback")],
+}
+
 
 def kill_chain(detections: list) -> list[dict]:
     """One entry per tactic: how many detections, which techniques, worst severity, first time."""
@@ -162,8 +178,13 @@ def _build(conn, detections: list) -> "_Graph":
             return g.node(f"ip:{ip}", ip, kind)
 
         def host_node(e):
+            # One node per machine: web-log events say "web server\nweb01" and process
+            # logs say "web01", so key on the bare name and keep the richer label.
             h = _host(e, e["details"], hosts)
-            return g.node(f"host:{h}", h, "host")
+            key = f"host:{h.split(chr(10))[-1]}"
+            if key in g.nodes and "\n" in h and "\n" not in g.nodes[key][0]:
+                g.nodes[key] = (h, "host")
+            return g.node(key, h, "host")
 
         def account_node(e, user=None):
             h = _host(e, e["details"], hosts)
@@ -189,6 +210,12 @@ def _build(conn, detections: list) -> "_Graph":
             g.edge(ip_node(d["source_ip"]), host_node(first), f"scan {len(events)}x404", sev)
         elif rule.startswith("R5-") and rule != "R5-webshell":
             g.edge(ip_node(d["source_ip"]), host_node(first), R5_LABELS.get(rule, d["title"]), sev)
+            prev = host_node(first)
+            hkey = _host(first, first["details"], hosts)
+            for i, (lbl, nkind, elbl) in enumerate(R5_IMPACT.get(rule, [])):
+                nid = g.node(f"r5:{hkey}:{rule}:{i}", lbl, nkind)
+                g.edge(prev, nid, elbl, sev)
+                prev = nid
         elif rule == "R5-webshell":
             path = first["details"].get("path", "").split("?")[0]
             shell = g.node(f"shell:{_host(first, first['details'], hosts)}:{path}", f"web shell\n{path}", "shell")
@@ -232,6 +259,17 @@ def _build(conn, detections: list) -> "_Graph":
                 if target:
                     label = "sudo" if rule.startswith("R7") else SHORT_LABELS.get(d["mitre"], d["title"])
                     g.edge(account_node(e), account_node(e, target.group(1)), label, sev)
+    # The web shell is what made the web server run programs: draw that link too.
+    bare = lambda k: k.split(":", 1)[1].rsplit(":", 1)[0].split("\n")[-1]
+    for ek in [k for k in g.nodes if k.startswith("exec:")]:
+        host = ek.split(":", 1)[1].split("\n")[-1]
+        sev = max((s for (a, b), (_, s) in g.edges.items() if b == ek), key=SEVERITY_RANK.get, default="HIGH")
+        shells = [k for k in g.nodes if k.startswith("shell:") and bare(k) == host]
+        for sk in shells:
+            labels = g.edges.get((f"host:{host}", ek), ({"ran programs"}, sev))[0]
+            g.edge(sk, ek, next(iter(sorted(labels))), sev)
+        if shells:
+            g.edges.pop((f"host:{host}", ek), None)
     return g
 
 

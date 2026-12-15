@@ -497,6 +497,7 @@
           <span><b style="color:#F59E0B">&#9632;</b> 🏢 Internal Pivot IP</span>
           <span><b style="color:#14B8A6">&#9632;</b> 👤 User Account</span>
           <span><b style="color:#EC4899">&#9632;</b> 👑 Admin / Sudo</span>
+          <span><b style="color:#D97706">&#9632;</b> 🗄️ Data / Asset</span>
         </div>
       </div>
 
@@ -712,6 +713,9 @@
                 <td>
                   <div style="font-weight:700;font-size:0.88rem;color:var(--text);margin-bottom:3px">{{ d.title }}</div>
                   <div style="font-size:0.81rem;color:var(--muted);line-height:1.45;word-break:break-word">{{ d.description }}</div>
+                  {% if d.next_steps %}
+                    <div class="det-next" title="{% for s in d.next_steps %}{{ s.phase }}: {{ s.text }}&#10;{% endfor %}"><b>Do now:</b> {{ d.next_steps.0.text }}{% if d.next_steps|length > 1 %} <span class="det-next-more">+{{ d.next_steps|length|add:"-1" }} more step{{ d.next_steps|length|add:"-1"|pluralize }} in Cards view</span>{% endif %}</div>
+                  {% endif %}
                   {% if d.source_ip or d.username %}
                     <div style="display:flex;gap:6px;margin-top:5px;flex-wrap:wrap;align-items:center">
                       {% if d.source_ip %}
@@ -752,7 +756,7 @@
       <!-- VIEW 2: Incident Cards Feed (Zero Horizontal Crawl) -->
       <div id="detections-card-container" style="display:none;width:100%;overflow-x:hidden">
         {% for d in detections %}
-          <div class="detection-card card-sev-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}" data-sev="{{ d.severity }}" data-title="{{ d.title }}" data-seen="{{ d.first_seen }}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.04)">
+          <div class="detection-card card-sev-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}" data-sev="{{ d.severity }}" data-title="{{ d.title }}" data-seen="{{ d.first_seen }}" data-next="{{ d.next_steps.0.text|default:'' }}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.04)">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="sev sev-{{ d.severity|lower }}">{{ d.severity }}</span>
@@ -768,6 +772,16 @@
             <div style="margin-top:8px;font-size:0.83rem;color:var(--text);line-height:1.5;word-break:break-word">
               {{ d.description }}
             </div>
+            {% if d.next_steps %}
+              <div class="det-steps">
+                <div class="det-steps-head">&#128737; What to do now</div>
+                <ol>
+                  {% for s in d.next_steps %}
+                    <li><span class="det-phase">{{ s.phase }}</span> {{ s.text }}</li>
+                  {% endfor %}
+                </ol>
+              </div>
+            {% endif %}
 
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">

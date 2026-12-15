@@ -448,6 +448,14 @@ class TimelinePagingTests(TestCase):
         self.assertNotIn("topsecret999", res.content.decode())
         self.assertTrue(res.json()["alerts"])
 
+    def test_alerts_say_what_to_do_now(self):
+        alerts = self.client.get("/api/alerts/").json()["alerts"]
+        self.assertTrue(all(a["next_step"] for a in alerts))           # every rule has a first step
+        page = self.client.get("/").content.decode()
+        self.assertIn("What to do now", page)                          # Cards view: all steps
+        self.assertIn("Do now:", page)                                 # Table view: the first step
+        self.assertIn('data-next="', page)                             # for the live alert popup
+
     def test_test_alert_needs_post_and_a_csrf_token(self):
         from django.contrib.auth.models import User
         from src import alerts

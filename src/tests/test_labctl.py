@@ -23,6 +23,16 @@ def test_catalog_lists_every_attack():
         assert "script" not in a               # script paths never reach the UI
 
 
+def test_step_count_matches_each_script():
+    # The "steps" the UI shows must equal the number of `step` calls in the script, so the
+    # progress counter ("STEP 3/5") never runs past the total.
+    scripts = Path(__file__).resolve().parents[2] / "lab" / "tools" / "attacks"
+    for name, a in labctl.ATTACKS.items():
+        text = (scripts / a["script"]).read_text(encoding="utf-8")
+        calls = sum(1 for line in text.splitlines() if line.startswith("step "))
+        assert calls == a["steps"], f"{name}: catalog says {a['steps']} steps, script has {calls}"
+
+
 def test_attack_args_built_only_from_whitelist():
     args = labctl._attack_args(labctl.ATTACKS["scan"]["script"], "normal")
     # runs the whitelisted script, non-interactively, in the attacker container only

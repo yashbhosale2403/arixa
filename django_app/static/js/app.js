@@ -1414,6 +1414,7 @@ document.addEventListener("DOMContentLoaded", () => {
       privileged: { label: "👑 Privileged Account", sevClass: "sev-critical" },
       compromised: { label: "👤 User Account", sevClass: "sev-high" },
       shell: { label: "🐚 Malicious Web Shell", sevClass: "sev-critical" },
+      impact: { label: "🗄️ Data / Asset Reached", sevClass: "sev-high" },
     };
     const badge = kindBadges[data.kind] || { label: "Threat Element", sevClass: "sev-info" };
     const displayLabel = data.label ? data.label.replace(/\n/g, " - ") : data.id;
@@ -2901,6 +2902,7 @@ document.addEventListener("DOMContentLoaded", () => {
       <div class="at-top"><span class="at-dot"></span><span class="at-kind">New ${escapeHtml(sev.toLowerCase())} alert</span>
         ${card.dataset.mitre ? `<span class="at-mitre">${escapeHtml(card.dataset.mitre)}</span>` : ""}</div>
       <div class="at-title">${escapeHtml(title)}</div>
+      ${card.dataset.next ? `<div class="at-next"><b>Do now:</b> ${escapeHtml(card.dataset.next)}</div>` : ""}
       <div class="at-foot"><span>${escapeHtml(rule)}${card.dataset.seen ? " · " + escapeHtml(card.dataset.seen) : ""}</span><span class="at-open">View &rarr;</span></div>`;
     const close = () => { t.classList.add("out"); leaveToast(t, box); };
     t.addEventListener("click", ev => {
@@ -3280,7 +3282,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function popAlerts(list) {
     const worst = list.reduce((w, a) => (ALERT_RANK[a.severity] > ALERT_RANK[w] ? a.severity : w), "INFO");
-    const body = list.slice(0, 3).map(a => `${a.title}${a.source_ip ? " from " + a.source_ip : ""}${a.mitre ? " (" + a.mitre + ")" : ""}`).join("\n")
+    const body = list.slice(0, 3).map(a => `${a.title}${a.source_ip ? " from " + a.source_ip : ""}${a.mitre ? " (" + a.mitre + ")" : ""}`
+                                          + (a.next_step ? `\n→ ${a.next_step}` : "")).join("\n")
                + (list.length > 3 ? `\n+${list.length - 3} more` : "");
     try {
       const n = new Notification(`ARIXA: ${list.length} new ${worst} alert${list.length === 1 ? "" : "s"}`,
