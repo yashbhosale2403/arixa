@@ -1942,15 +1942,44 @@ document.addEventListener("DOMContentLoaded", () => {
   // =========================================================================
   // Live Evidence Tamper Detection, Verification, and Instant Restoration
   // =========================================================================
+  // Popup stacks show at most TOAST_MAX popups; the rest wait below and can be scrolled to (the
+  // scrollbar is hidden). A popup's countdown starts only once it is among the visible ones, so a
+  // waiting popup is never removed before anyone could see it.
+  const TOAST_MAX = 3;
+  function fitToastStack(box) {
+    const kids = [...box.children].filter(k => !k.dataset.leaving);
+    const cs = getComputedStyle(box), gap = parseFloat(cs.rowGap) || 0;
+    let h = 0;
+    kids.slice(0, TOAST_MAX).forEach((k, i) => { h += k.offsetHeight + (i ? gap : 0); });
+    const more = kids.length > TOAST_MAX;
+    box.style.maxHeight = more ? Math.ceil(h + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)) + "px" : "";
+    const hint = () => box.classList.toggle("toast-more",
+      more && box.scrollTop + box.clientHeight < box.scrollHeight - 4);
+    if (!box.dataset.fit) { box.dataset.fit = "1"; box.addEventListener("scroll", hint, { passive: true }); }
+    hint();
+    kids.slice(0, TOAST_MAX).forEach(k => k._toastStart && k._toastStart());
+  }
+  function toastStack(id, extraClass) {
+    let box = document.getElementById(id);
+    if (!box) {
+      box = document.createElement("div");
+      box.id = id;
+      box.className = "toast-stack " + extraClass;
+      document.body.appendChild(box);
+    }
+    return box;
+  }
+  // Removes a popup from its stack, then lets the next waiting one move into view.
+  function leaveToast(el, box) {
+    if (el.dataset.leaving) return;
+    el.dataset.leaving = "1";
+    clearTimeout(el._toastTimer);
+    setTimeout(() => { el.remove(); fitToastStack(box); }, 300);
+  }
+
   window.showForensicToast = showForensicToast;   // used by the clock check and ZIP check below
   function showForensicToast(msg, type = "info") {
-    let container = document.getElementById("forensic-toast-container");
-    if (!container) {
-      container = document.createElement("div");
-      container.id = "forensic-toast-container";
-      container.style.cssText = "position:fixed;bottom:24px;right:24px;z-index:9999;display:flex;flex-direction:column;gap:10px;pointer-events:none;";
-      document.body.appendChild(container);
-    }
+    const container = toastStack("forensic-toast-container", "toast-stack-bottom");
     const toast = document.createElement("div");
     const colors = {
       success: { bg: "#064E3B", border: "#10B981", text: "#A7F3D0", icon: "&#10004;" },
@@ -1966,11 +1995,16 @@ document.addEventListener("DOMContentLoaded", () => {
       toast.style.transform = "translateY(0)";
       toast.style.opacity = "1";
     });
-    setTimeout(() => {
+    const close = () => {
       toast.style.transform = "translateY(20px)";
       toast.style.opacity = "0";
-      setTimeout(() => toast.remove(), 300);
-    }, 4500);
+      leaveToast(toast, container);
+    };
+    let ms = 4500;
+    toast._toastStart = () => { if (!toast._toastTimer && !toast._hover) toast._toastTimer = setTimeout(close, ms); };
+    toast.addEventListener("mouseenter", () => { toast._hover = true; clearTimeout(toast._toastTimer); toast._toastTimer = null; });
+    toast.addEventListener("mouseleave", () => { toast._hover = false; ms = 3000; toast._toastStart(); });
+    fitToastStack(container);
   }
 
   // The dashboard prints only the newest evidence files; "Show all" fetches the whole manifest.
@@ -2857,13 +2891,8 @@ document.addEventListener("DOMContentLoaded", () => {
     target.classList.remove("det-flash"); void target.offsetWidth; target.classList.add("det-flash");
   }
   function showAlertToast(card) {
-    let box = document.getElementById("alert-toasts");
-    if (!box) {
-      box = document.createElement("div");
-      box.id = "alert-toasts";
-      box.setAttribute("aria-live", "assertive");
-      document.body.appendChild(box);
-    }
+    const box = toastStack("alert-toasts", "toast-stack-top");
+    box.setAttribute("aria-live", "assertive");
     const sev = (card.dataset.sev || "INFO").toUpperCase(), rule = card.dataset.rule, title = card.dataset.title;
     const t = document.createElement("div");
     t.className = `alert-toast sev-${sev.toLowerCase()}`;
@@ -2873,17 +2902,18 @@ document.addEventListener("DOMContentLoaded", () => {
         ${card.dataset.mitre ? `<span class="at-mitre">${escapeHtml(card.dataset.mitre)}</span>` : ""}</div>
       <div class="at-title">${escapeHtml(title)}</div>
       <div class="at-foot"><span>${escapeHtml(rule)}${card.dataset.seen ? " · " + escapeHtml(card.dataset.seen) : ""}</span><span class="at-open">View &rarr;</span></div>`;
-    const close = () => { t.classList.add("out"); setTimeout(() => t.remove(), 300); };
+    const close = () => { t.classList.add("out"); leaveToast(t, box); };
     t.addEventListener("click", ev => {
       if (!ev.target.closest(".at-close")) openDetection(rule, title, card.dataset.seen);
       close();
     });
     box.append(t);                                   // most severe first, as they are announced
-    while (box.children.length > 4) box.firstElementChild.remove();
     requestAnimationFrame(() => t.classList.add("in"));
-    let timer = setTimeout(close, 10000);
-    t.addEventListener("mouseenter", () => clearTimeout(timer));
-    t.addEventListener("mouseleave", () => { timer = setTimeout(close, 4000); });
+    let ms = 10000;
+    t._toastStart = () => { if (!t._toastTimer && !t._hover) t._toastTimer = setTimeout(close, ms); };
+    t.addEventListener("mouseenter", () => { t._hover = true; clearTimeout(t._toastTimer); t._toastTimer = null; });
+    t.addEventListener("mouseleave", () => { t._hover = false; ms = 4000; t._toastStart(); });
+    fitToastStack(box);
   }
   window.arixaAnnounceDetections = announceNewDetections;   // for checks from the console
 
