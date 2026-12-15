@@ -18,7 +18,7 @@ services:
   web01:
     <<: *server
     hostname: web01
-    environment: { <<: *agent-env, ROLE: web, LAB_HOST: web01, TZ: Europe/London }
+    environment: { <<: *agent-env, ROLE: web, LAB_HOST: web01, TZ: Europe/London, LAB_ADDR: 203.0.113.10 }
     networks:
       outside: { ipv4_address: 203.0.113.10 }
       inside:  { ipv4_address: 10.20.0.10 }
@@ -44,7 +44,7 @@ services:
   app01:                                  # internal application server, talks to db01
     <<: *server
     hostname: app01
-    environment: { <<: *agent-env, ROLE: web, LAB_HOST: app01, TZ: Europe/London }
+    environment: { <<: *agent-env, ROLE: web, LAB_HOST: app01, TZ: Europe/London, LAB_ADDR: 10.20.0.13 }
     networks:
       inside: { ipv4_address: 10.20.0.13 }
 

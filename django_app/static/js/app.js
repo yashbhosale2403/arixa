@@ -916,6 +916,38 @@ document.addEventListener("DOMContentLoaded", () => {
   let isPhysicsEnabled = true;
   let graphNodes = null, graphEdges = null, lastGraphJson = "";
 
+  // A node that appears in a live refresh starts beside a node it links to, not at a random spot
+  // (with the layout frozen it would stay wherever it landed, possibly off the canvas).
+  function placeNewNodes(data) {
+    if (!attackNetwork || !graphNodes) return;
+    const known = new Set(graphNodes.getIds());
+    const fresh = data.nodes.filter(n => !known.has(n.id));
+    if (!fresh.length) return;
+    const pos = attackNetwork.getPositions([...known]);
+    const ids = [...known];
+    const cx = ids.reduce((s, id) => s + pos[id].x, 0) / (ids.length || 1);
+    const cy = ids.reduce((s, id) => s + pos[id].y, 0) / (ids.length || 1);
+    fresh.forEach((n, i) => {
+      const link = data.edges.find(e => (e.from === n.id && known.has(e.to)) || (e.to === n.id && known.has(e.from)));
+      const anchor = link ? pos[link.from === n.id ? link.to : link.from] : { x: cx, y: cy };
+      const angle = (i + 1) * 2.4;                       // spread several newcomers around their anchor
+      n.x = anchor.x + Math.cos(angle) * 140;
+      n.y = anchor.y + Math.sin(angle) * 140;
+    });
+  }
+
+  // Bring every node back into view if one sits outside the canvas.
+  function keepGraphInView() {
+    if (!attackNetwork) return;
+    const box = document.getElementById("attack-graph-canvas").getBoundingClientRect();
+    const pos = attackNetwork.getPositions();
+    const outside = Object.values(pos).some(p => {
+      const d = attackNetwork.canvasToDOM(p);
+      return d.x < 30 || d.y < 20 || d.x > box.width - 30 || d.y > box.height - 50;
+    });
+    if (outside) attackNetwork.fit({ animation: { duration: 400, easingFunction: "easeInOutQuad" } });
+  }
+
   function syncDataSet(ds, items) {
     const keep = new Set(items.map(i => i.id));
     ds.remove(ds.getIds().filter(id => !keep.has(id)));
@@ -960,8 +992,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (live && attackNetwork && graphNodes) {
           if (graphJson !== lastGraphJson) {        // only what changed; existing nodes keep their place
             lastGraphJson = graphJson;
+            placeNewNodes(data);
             syncDataSet(graphNodes, data.nodes);
             syncDataSet(graphEdges, data.edges);
+            keepGraphInView();
           }
           return;
         }
@@ -986,16 +1020,19 @@ document.addEventListener("DOMContentLoaded", () => {
             enabled: isPhysicsEnabled,
             solver: "barnesHut",
             barnesHut: {
-              gravitationalConstant: -4000,
-              centralGravity: 0.22,
-              springLength: 170,
+              gravitationalConstant: -3000,
+              centralGravity: 0.35,              // pulls loose groups back to the middle
+              springLength: 160,
               springConstant: 0.04,
-              damping: 0.12,
-              avoidOverlap: 0.4
+              damping: 0.35,                     // calms quickly instead of bouncing nodes away
+              avoidOverlap: 0.5
             },
+            maxVelocity: 30,
+            minVelocity: 0.75,
             stabilization: {
-              iterations: 150,
-              updateInterval: 25
+              iterations: 400,
+              updateInterval: 25,
+              fit: true
             }
           },
           nodes: {
@@ -1026,6 +1063,11 @@ document.addEventListener("DOMContentLoaded", () => {
         container.innerHTML = "";
 
         attackNetwork = new vis.Network(container, { nodes, edges }, options);
+
+        // Physics stays on (nodes keep pushing and pulling) unless the analyst fixes the layout.
+        // Whenever the nodes come to rest, pull the view back if one ended up off the canvas.
+        attackNetwork.once("stabilizationIterationsDone", () => attackNetwork.fit());
+        attackNetwork.on("stabilized", () => keepGraphInView());
 
         // Zoom limits (Min: 0.35x, Max: 2.0x)
         const MIN_ZOOM = 0.35;
@@ -1087,14 +1129,23 @@ document.addEventListener("DOMContentLoaded", () => {
           };
         }
 
+        function paintPhysicsButton() {
+          if (!btnPhysics) return;
+          btnPhysics.innerHTML = isPhysicsEnabled ? "&#9889; Physics: On" : "&#128204; Layout: Fixed";
+          btnPhysics.style.color = isPhysicsEnabled ? "var(--text)" : "";
+          btnPhysics.title = isPhysicsEnabled ? "Nodes push and pull each other. Click to fix them where they are."
+                                              : "Layout is fixed: drag a node to move it. Click to turn physics back on.";
+        }
+        paintPhysicsButton();
         if (btnPhysics) {
           btnPhysics.onclick = () => {
             isPhysicsEnabled = !isPhysicsEnabled;
             attackNetwork.setOptions({ physics: { enabled: isPhysicsEnabled } });
-            btnPhysics.innerHTML = isPhysicsEnabled ? "&#9889; Physics: On" : "&#128204; Fixed: Physics Off";
-            btnPhysics.style.color = isPhysicsEnabled ? "var(--text)" : "var(--s-warn)";
+            paintPhysicsButton();
           };
         }
+        // a node dragged past the edge: bring the whole graph back into view
+        attackNetwork.on("dragEnd", params => { if (params.nodes && params.nodes.length) keepGraphInView(); });
       })
       .catch(err => {
         console.error("Error loading interactive attack graph:", err);
@@ -2471,6 +2522,7 @@ document.addEventListener("DOMContentLoaded", () => {
       <span class="${ok ? "ai-verify-ok" : "ai-verify-bad"}">${ok ? "&#10003;" : "&#9888;"} ${v.verified}/${v.cited} cited events verified</span>
       <span>mentions ${v.alerts_cited} of ${v.alerts} alerts</span>
       <span>read ${v.events_sent} of ${v.events_flagged} flagged events</span>
+      ${v.sentences_removed ? `<span class="ai-verify-bad" title="These sentences cited events that are not flagged, so they were removed whole. No sentence was reworded.">&#9888; ${v.sentences_removed} unsupported sentence(s) removed</span>` : ""}
     </div>`;
   }
 
@@ -2510,12 +2562,15 @@ document.addEventListener("DOMContentLoaded", () => {
                     <span><span class="hl-event">#ID</span> Clickable</span>
                   </div>
                 </div>
+                ${data.source !== "ai" && data.why ? `<div class="note ai-why">&#8505;&#65039; ${escapeHtml(data.why)}</div>` : ""}
                 ${aiVerifyHtml(data.verification)}
                 <div class="ai-story-box">
                   ${formatAiIncidentText(data.narrative || data.text || "")}
                 </div>
                 <div class="ailabel" style="margin-top:14px;border-top:1px solid var(--border);padding-top:8px">
-                  &#9888;&#65039; AI-generated &middot; analyst verification required. (Model: ${escapeHtml(data.model || "AI")})
+                  ${data.source === "ai"
+                    ? `&#9888;&#65039; AI-generated &middot; analyst verification required. (Model: ${escapeHtml(data.model || "AI")})`
+                    : `Rule-based summary built by ARIXA from its detections${data.engine ? ` &middot; AI engine selected: ${escapeHtml(data.engine)}` : ""}`}
                 </div>
               </div>
             `;
@@ -2540,7 +2595,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
       btnAiAsk.disabled = true;
       btnAiAsk.innerText = "Thinking...";
-      aiAskResult.innerHTML = '<div style="color:var(--muted)">Searching timeline with guarded AI...</div>';
+      const askWhere = aiMode === "local" ? "the local model on this computer" : "Gemini in the cloud";
+      aiAskResult.innerHTML = `<div style="color:var(--muted)">Asking ${askWhere} (IPs and usernames masked)...</div>`;
 
       fetch(`/api/ai/ask/?q=${encodeURIComponent(q)}`)
         .then(async r => {
@@ -2571,7 +2627,7 @@ document.addEventListener("DOMContentLoaded", () => {
                   ${formatAiIncidentText(data.answer || "")}
                 </div>
                 <div class="ailabel" style="margin-top:12px;border-top:1px solid var(--border);padding-top:8px">
-                  &#9888;&#65039; AI-generated &middot; analyst verification required.
+                  &#9888;&#65039; AI-generated &middot; analyst verification required. (Model: ${escapeHtml(data.model || data.engine || "AI")})
                 </div>
               </div>
             `;

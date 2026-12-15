@@ -430,3 +430,11 @@ def test_collecting_an_evidence_copy_reuses_its_record(tmp_path):
     again = evidence.collect(evidence.evidence_path(entry))   # e.g. a folder run that included evidence/
     assert again == entry
     assert len(evidence.load_manifest()) == 1
+
+
+def test_live_segment_names_give_their_host():
+    for name in ("live__web01__access.log__seg00006.log",
+                 "evidence/e6fd56dc142b_live__web01__access.log__seg00006.log",
+                 "evidence/0477b8bdf4fd_evidence__0477b8bdf4fd_live__web01__auth.log__seg00004.log"):
+        assert parsers.host_for(name, {}) == "web01"
+    assert parsers.host_for("web01/access.log", {}) == "web01"

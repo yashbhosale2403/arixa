@@ -14,7 +14,7 @@ RUN apt-get update \
  && echo 'UseDNS no' >> /etc/ssh/sshd_config
 COPY server/nginx.conf /etc/nginx/sites-available/default
 COPY server/mysqldump /usr/local/bin/mysqldump
-COPY server/syslogd.py server/entrypoint.sh /lab/
+COPY server/syslogd.py server/hostlog.py server/entrypoint.sh /lab/
 COPY agent/arixa_agent.py /lab/
 RUN chmod +x /usr/local/bin/mysqldump /lab/entrypoint.sh
 EXPOSE 22 80

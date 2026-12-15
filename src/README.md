@@ -22,7 +22,7 @@ servers into **one UTC incident timeline**. It does four things:
 - **Protects the evidence:** every file is hashed with SHA-256 and every action goes into a
   chain-of-custody log.
 - **Fixes time:** it corrects time zones, daylight saving time and clock skew.
-- **Detects attacks:** 9 rules mapped to MITRE ATT&CK.
+- **Detects attacks:** 13 rules mapped to MITRE ATT&CK, including 4 behaviour rules that catch zero-days by what follows the exploit.
 - **Shows the attack:** a kill chain and an attack graph in an interactive Streamlit dashboard.
 
 It exports a Markdown or PDF incident report. An optional, guarded Google Gemini copilot can
@@ -68,6 +68,15 @@ correctly, proves the evidence was never changed, and points straight at the att
 | R7 | Privilege escalation via sudo | T1548 |
 | R8 | Sensitive sudo commands (shadow dump, new user, SSH key, cron, SUID, data staging) | T1003.008, T1136.001, T1098.004, T1053.003, T1548.001, T1005 |
 | R9 | Distributed brute force: one account guessed from 5+ IPs, each below the R1 threshold | T1110 |
+| R10 | Web server (www-data, nginx, w3wp.exe...) starts a shell, interpreter or download tool: remote code execution, whatever bug was used | T1059 |
+| R11 | A never-seen request succeeds: a POST/PUT/DELETE or huge answer on a path no other client ever used, after the server's baseline; no signature needed | T1190 |
+| R12 | Per-host baselines: first login of an account on a host, a login at an hour the account never used, a new parent → program pair | T1078, T1059 |
+| R13 | A host calls a new outside address within 15 min of a serious alert on it (reverse shell, second stage, data theft) | T1071 |
+
+R10-R13 look at **behaviour**, not payloads, so they also catch a **zero-day**: the exploit itself
+has no signature, but what it leads to (a shell started by the web server, a call-back to the
+attacker) does. They read auditd exec records and iptables/UFW firewall lines from syslog, and
+Windows 4688 (with the parent process) and 5156 events.
 
 ---
 
@@ -172,7 +181,7 @@ one-click tamper button.
 
 ```
 log files ─► evidence.py ─► parsers.py ─► normalize.py ─► database.py ─► detect.py ─► report.py
-             SHA-256 +      auth.log /    UTC, DST,       SQLite         R1-R9 +        Markdown /
+             SHA-256 +      auth.log /    UTC, DST,       SQLite         R1-R13 +        Markdown /
              custody log    access.log    clock skew      timeline       MITRE ATT&CK   PDF / ZIP
                             + gaps                                         │
                                                      attack_map.py ◄───────┤
@@ -198,7 +207,7 @@ src/evidence.py     SHA-256, manifest, chain of custody, verify
 src/parsers.py      auth.log + access.log parsers, gap reasons
 src/normalize.py    time zone / DST / skew -> UTC
 src/database.py     SQLite storage and safe searches
-src/detect.py       detection rules R1-R9
+src/detect.py       detection rules R1-R13
 src/attack_map.py   MITRE kill chain and attack graph
 src/report.py       Markdown / PDF report, case bundle
 src/ai_helper.py    optional Gemini copilot with redaction and validation
@@ -232,7 +241,7 @@ client-side. Its source is not in this repository; the Python tool in `src/` is 
 ## Limitations
 
 - Two log formats only (plain or gzip-rotated). Other formats are reported as parsing gaps.
-- The 9 rules use fixed thresholds.
+- The 13 rules use fixed thresholds; the baselines in R11-R12 are learned from the case itself, not from weeks of history.
 - Clock skew is one constant per source.
 - It is built for a single analyst on one machine.
 

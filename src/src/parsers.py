@@ -143,8 +143,86 @@ def attack_type(path: str, agent: str = None):
 # ---------------------------------------------------------------------------
 # Understanding the message part
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Process starts (auditd) and firewall connection logs, both written through syslog
+# ---------------------------------------------------------------------------
+# auditd exec records, as audisp-syslog / audispd forward them, or as the kernel logs them when
+# auditd is not running ("audit: type=1300 ..."). One record per line; fields are key=value.
+AUDIT_PROGRAMS = {"audisp-syslog", "audispd", "auditd", "audit", "kernel"}
+AUDIT_FIELD_RE = re.compile(r'([A-Za-z_]+)=("[^"]*"|\S+)')
+# Accounts and programs that serve web pages. A shell or download tool started by one of them is
+# how almost every web remote-code-execution looks afterwards, whatever bug was used to get in.
+WEB_ACCOUNTS = {"www-data", "nginx", "apache", "httpd", "http", "wwwrun", "tomcat", "tomcat9", "tomcat10",
+                "iusr", "defaultapppool"}
+WEB_PARENTS = re.compile(r"^(?:nginx|httpd|apache2?|lighttpd|php-fpm[\d.]*|php-cgi|w3wp|tomcat\d*w?|"
+                         r"caddy|uwsgi|gunicorn)(?:\.exe)?$", re.I)
+SHELL_TOOLS = re.compile(r"^(?:sh|bash|dash|zsh|ksh|ash|busybox|nc|ncat|netcat|socat|curl|wget|python[\d.]*|"
+                         r"perl|ruby|php[\d.]*|lua|id|whoami|uname|hostname|cmd|powershell|pwsh|certutil|"
+                         r"bitsadmin|mshta|rundll32|regsvr32|wscript|cscript|net1?)(?:\.exe)?$", re.I)
+# iptables / nftables / UFW LOG lines: "[UFW AUDIT] IN= OUT=eth0 SRC=10.0.0.5 DST=198.51.100.7 ... DPT=4444"
+FIREWALL_RE = re.compile(r"\bIN=(?P<inif>\S*) OUT=(?P<outif>\S*)\s.*?\bSRC=(?P<src>\S+) DST=(?P<dst>\S+)"
+                         r".*?\bPROTO=(?P<proto>\S+)(?:.*?\bDPT=(?P<dpt>\d+))?")
+
+
+def short_program(path) -> str:
+    """'/usr/bin/dash' -> 'dash', 'C:\\Windows\\System32\\cmd.exe' -> 'cmd.exe'."""
+    return re.split(r"[\\/]", str(path or "").strip().strip('"'))[-1]
+
+
+def is_web_actor(user, parent) -> bool:
+    """True if the account or the parent program is a web server."""
+    name = str(user or "").lower().rsplit("\\", 1)[-1]
+    return name in WEB_ACCOUNTS or name.startswith("iis apppool") or bool(WEB_PARENTS.match(short_program(parent)))
+
+
+def describe_audit(message: str):
+    """An auditd execve record -> a 'process' details dict, or None if the line is not one."""
+    if "type=SYSCALL" not in message and "type=1300" not in message:
+        return None
+    f = {k: v.strip('"') for k, v in AUDIT_FIELD_RE.findall(message)}
+    if not (f.get("SYSCALL") == "execve" or f.get("syscall") in ("59", "322", "11", "221")):
+        return None
+    if f.get("success") == "no":
+        return None
+    exe, comm = f.get("exe", ""), f.get("comm", "")
+    user = f.get("UID") or {"0": "root", "33": "www-data"}.get(f.get("uid", ""), f.get("uid"))
+    program = short_program(exe) or comm
+    web = is_web_actor(user, None) and bool(SHELL_TOOLS.match(program) or SHELL_TOOLS.match(comm))
+    return {"kind": "process", "severity": "WARN" if web else "INFO", "user": user, "ip": None,
+            "command": exe or comm, "program": program, "parent": None, "ppid": f.get("ppid"),
+            "summary": f"Process started: {exe or comm} ({comm}) as '{user}'"
+                       + (f", parent pid {f['ppid']}" if f.get("ppid") else "")}
+
+
+def describe_firewall(message: str):
+    """An iptables / UFW LOG line -> 'net_out' (this host opened a connection) or 'net_in' details."""
+    m = FIREWALL_RE.search(message)
+    if not m:
+        return None
+    g = m.groupdict()
+    outbound = bool(g["outif"]) and not g["inif"]
+    port = f":{g['dpt']}" if g["dpt"] else ""
+    tag = re.search(r"\[([^\]]*(?:UFW|BLOCK|ALLOW|AUDIT|DROP|ACCEPT)[^\]]*)\]", message)
+    action = f" [{tag.group(1)}]" if tag else ""
+    if outbound:
+        return {"kind": "net_out", "severity": "INFO", "user": None, "ip": g["dst"], "src": g["src"],
+                "dst": g["dst"], "port": g["dpt"], "proto": g["proto"],
+                "summary": f"Outbound {g['proto']} connection {g['src']} -> {g['dst']}{port}{action}"}
+    return {"kind": "net_in", "severity": "INFO", "user": None, "ip": g["src"], "src": g["src"],
+            "dst": g["dst"], "port": g["dpt"], "proto": g["proto"],
+            "summary": f"Inbound {g['proto']} connection {g['src']} -> {g['dst']}{port}{action}"}
+
+
 def describe_auth(program: str, message: str) -> dict:
     """Work out kind, user, ip, severity and a short summary for an auth.log message."""
+    if program in AUDIT_PROGRAMS or message.startswith(("type=", "audit:", "node=")):
+        d = describe_audit(message)
+        if d:
+            return d
+    if " OUT=" in message and " DST=" in message:
+        d = describe_firewall(message)
+        if d:
+            return d
     for kind, severity, pattern in AUTH_MESSAGES:
         m = pattern.search(message)
         if not m:
@@ -184,8 +262,10 @@ def describe_access(g: dict) -> dict:
     summary = f"HTTP {status} {g['method']} {g['path'][:150]}"
     if attack:
         summary += f"  [looks like {attack.upper()}]"
+    size = g.get("bytes")
     return {"kind": "http", "severity": severity, "status": status, "path": g["path"],
-            "method": g["method"], "attack": attack, "summary": summary}
+            "method": g["method"], "attack": attack, "summary": summary,
+            "bytes": int(size) if size and size.isdigit() else 0}
 
 
 # ---------------------------------------------------------------------------
@@ -357,8 +437,19 @@ def describe_windows(ev: dict) -> dict:
                 "summary": f"Windows logoff for '{target}'"}
     if eid == 4688:
         command = d.get("CommandLine") or d.get("NewProcessName") or "?"
-        return {"kind": "process", "severity": "INFO", "user": subject, "ip": None, "command": command,
-                "summary": f"Process started by '{subject}': {command[:200]}"}
+        program = short_program(d.get("NewProcessName") or command.split()[0] if command.strip() else "")
+        parent = short_program(d.get("ParentProcessName")) or None
+        web = is_web_actor(subject, parent) and bool(SHELL_TOOLS.match(program))
+        return {"kind": "process", "severity": "WARN" if web else "INFO", "user": subject, "ip": None,
+                "command": command, "program": program, "parent": parent,
+                "summary": f"Process started by '{subject}'" + (f" from {parent}" if parent else "")
+                           + f": {command[:200]}"}
+    if eid == 5156 and str(d.get("Direction", "")).strip() in ("%%14593", "Outbound"):
+        dst, port = d.get("DestAddress"), d.get("DestPort")
+        app = short_program(d.get("Application")) or "?"
+        return {"kind": "net_out", "severity": "INFO", "user": None, "ip": dst, "src": d.get("SourceAddress"),
+                "dst": dst, "port": port, "proto": d.get("Protocol"), "program": app,
+                "summary": f"Outbound connection by {app}: {d.get('SourceAddress')} -> {dst}:{port}"}
     if eid == 4720:
         return {"kind": "account_created", "severity": "WARN", "user": subject, "ip": None,
                 "command": f"new account '{target}'",
@@ -436,6 +527,10 @@ def host_for(source_file: str, details: dict, analyst_hosts: dict = None):
         return details["host"]
     if analyst_hosts and analyst_hosts.get(source_file):
         return analyst_hosts[source_file]
+    # a live segment (or its evidence copy): "[<hash>_]live__<host>__<file>__seg00006.log"
+    m = re.search(r"(?:^|[/_])live__(.+?)__.+__seg\d+", source_file)
+    if m:
+        return m.group(1)
     folder, _, name = source_file.rpartition("/")
     stem = re.sub(r"\.(log|txt)$", "", normalize.strip_rotation(name), flags=re.I)   # access.log.1 -> access
     if stem.lower() in GENERIC_LOG_NAMES:

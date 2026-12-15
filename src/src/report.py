@@ -116,6 +116,18 @@ PLAYBOOK = {
     "R8-T1548": [("Eradication", "Review sudoers and setuid files; remove rights that were not approved.", "user")],
     "R8-T1005": [("Recovery", "Work out which data was read and whether it must be reported.", None)],
     "R8-": [("Eradication", "Review the commands this account ran and undo their changes.", "user")],
+    "R10-web-server-shell": [("Containment", "Isolate the web server: it is running attacker code.", None),
+                             ("Eradication", "Find the vulnerable page from the requests just before; patch it "
+                                             "or take it offline, then rebuild the server.", None)],
+    "R11-rare-web-request": [("Eradication", "Check what the never-seen page does and whether that request "
+                                             "should have succeeded; add a WAF rule if not.", None),
+                             ("Containment", "Block the source IP if it is not a known client.", "ip")],
+    "R12-new-login": [("Eradication", "Confirm with the account owner that this login was them.", "user")],
+    "R12-odd-hour": [("Eradication", "Confirm with the account owner that this login was them.", "user")],
+    "R12-new-process": [("Eradication", "Check the new program and what started it.", None)],
+    "R13-new-outbound": [("Containment", "Block the outside address at the firewall and look for it on "
+                                         "other hosts.", "ip"),
+                         ("Recovery", "Work out what was sent to it (firewall bytes, proxy logs).", None)],
 }
 ALWAYS = [("Recovery", "Watch for the IOCs above coming back (SIEM alert, firewall log) for at least 30 days.", None),
           ("Lessons learned", "Hold a short review: what was missed, which rule or control would stop it next time.", None)]

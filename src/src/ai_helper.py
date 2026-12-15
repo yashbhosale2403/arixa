@@ -132,6 +132,16 @@ def _redactor_for(conn) -> Redactor:
 # ---------------------------------------------------------------------------
 # The one place that talks to a model
 # ---------------------------------------------------------------------------
+def engine_name() -> str:
+    """The engine the switch points at, for messages: 'Local AI (qwen2.5:7b)' or 'Cloud AI (Gemini)'."""
+    if get_mode() == "local":
+        try:
+            return f"Local AI ({local_ai.model()})"
+        except ValueError:
+            return "Local AI"
+    return "Cloud AI (Gemini)"
+
+
 def _ask(prompt: str, feature: str):
     """Send to the model the switch points at. A local failure never goes to the cloud."""
     if get_mode() == "local":
@@ -251,17 +261,30 @@ def bracket_citations(text: str) -> str:
                    for part in parts)
 
 
+def _ids_in(text: str) -> set:
+    return {int(x) for group in re.findall(r"\[(#[^\]]*)\]", text) for x in re.findall(r"#\s*(\d+)", group)}
+
+
+def drop_unsupported_sentences(text: str, valid_ids: set):
+    """Remove each sentence that cites an event outside valid_ids. Returns (kept_text, removed_count).
+    A sentence is never edited, only kept whole or removed whole, so nothing is reworded."""
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z\[])", text.strip())
+    kept = [s for s in sentences if _ids_in(s) <= valid_ids]
+    return " ".join(kept), len(sentences) - len(kept)
+
+
 def explain_incident(conn) -> dict:
     """
     Returns {"source": "ai"|"rule-based", "text": ..., "model": ...}.
     The AI narrative is only kept if every [#id] it cites is a real flagged event.
     """
-    fallback = {"source": "rule-based", "text": report.rule_based_summary(conn), "model": None}
+    fallback = {"source": "rule-based", "text": report.rule_based_summary(conn), "model": None,
+                "engine": engine_name(), "why": None}
     redactor = _redactor_for(conn)
     all_detections = database.get_detections(conn)
     lines, valid_ids = _flagged_lines(conn, redactor, all_detections)
     if not lines:
-        return fallback
+        return {**fallback, "why": "There are no flagged events to write a story about yet."}
     detections = []
     for d in all_detections:
         key = sorted(set(d["event_ids"]) & valid_ids)
@@ -279,27 +302,55 @@ def explain_incident(conn) -> dict:
         'Reply as JSON: {"narrative": "..."}\n\n'
         "DETECTIONS:\n" + "\n".join(detections) + "\n\nFLAGGED EVENTS:\n" + "\n".join(lines))
 
-    data = _ask(prompt, "explain_incident")
-    narrative = data.get("narrative") if data else None
-    if not isinstance(narrative, str) or not narrative.strip():
-        return fallback
+    def cited_ids(text):
+        # Smaller (local) models often write "#12" instead of "[#12]": bracket those, then collect
+        # every ID, including grouped citations like [#8, #9].
+        text = bracket_citations(text)
+        return text, _ids_in(text)
 
-    # Smaller (local) models often write "#12" instead of "[#12]": bracket those, then collect
-    # every ID, including grouped citations like [#8, #9]. The rule stays the same either way:
-    # every cited ID must be a real flagged event.
-    narrative = bracket_citations(narrative)
-    cited = {int(x) for group in re.findall(r"\[(#[^\]]*)\]", narrative)
-             for x in re.findall(r"#\s*(\d+)", group)}
-    if not cited or not cited.issubset(valid_ids):  # unknown or missing IDs -> discard
+    # The rule stays the same in both modes: every cited ID must be a real flagged event. A model
+    # that breaks it gets one more try, told exactly which IDs were wrong; then the rule-based
+    # summary is shown, with the reason.
+    narrative, cited, data, removed = None, set(), None, 0
+    for attempt in range(2):
+        data = _ask(prompt, "explain_incident")
+        text = data.get("narrative") if data else None
+        if not isinstance(text, str) or not text.strip():
+            return {**fallback, "why": f"{engine_name()} did not answer, so the rule-based summary is shown."
+                    if data is None else f"{engine_name()} gave an empty story, so the rule-based summary is shown."}
+        narrative, cited = cited_ids(text)
+        if cited and cited.issubset(valid_ids):
+            break
+        if cited:
+            # Keep the sentences that only cite flagged events, if most of the story survives.
+            kept, removed = drop_unsupported_sentences(narrative, valid_ids)
+            total = removed + len(re.split(r"(?<=[.!?])\s+(?=[A-Z\[])", kept)) if kept else removed
+            if kept and _ids_in(kept) and removed * 2 <= total:
+                evidence.log_custody("AI_SENTENCES_REMOVED", {
+                    "feature": "explain_incident", "model": data["_model"], "removed": removed,
+                    "unknown_ids": sorted(cited - valid_ids)[:20]})
+                narrative, cited = kept, _ids_in(kept)
+                break
+            removed = 0
+        reason = "no event IDs cited" if not cited else "cited events that are not flagged"
         evidence.log_custody("AI_ANSWER_REJECTED", {
-            "feature": "explain_incident", "model": data["_model"],
-            "reason": "no event IDs cited" if not cited else "cited events that are not flagged",
-            "unknown_ids": sorted(cited - valid_ids)[:20]})
-        return fallback
+            "feature": "explain_incident", "model": data["_model"], "reason": reason,
+            "unknown_ids": sorted(cited - valid_ids)[:20], "attempt": attempt + 1})
+        if attempt == 1:
+            return {**fallback, "model": data["_model"],
+                    "why": f"{engine_name()} wrote a story but it {reason} (checked twice), so it was "
+                           "discarded and the rule-based summary is shown."}
+        wrong = ", ".join(f"#{i}" for i in sorted(cited - valid_ids)[:15])
+        prompt += ("\n\nYOUR LAST ANSWER WAS REJECTED: " +
+                   (f"it cited {wrong}, which are not in the list above. " if wrong else
+                    "it cited no event IDs. ") +
+                   "Cite only IDs copied exactly from the FLAGGED EVENTS list, in the form [#12].")
 
     text = redactor.unredact(narrative)
     check = verification(cited, valid_ids, all_detections, len(database.flagged_event_ids(conn)))
-    result = {"source": "ai", "text": text, "model": data["_model"], "verification": check}
+    check["sentences_removed"] = removed
+    result = {"source": "ai", "text": text, "model": data["_model"], "verification": check,
+              "engine": engine_name(), "why": None}
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     config.AI_SUMMARY_PATH.write_text(json.dumps({
         "label": report.AI_LABEL, "model": data["_model"], "generated_utc": evidence.now_utc_iso(),
@@ -372,17 +423,17 @@ def natural_language_search(conn, question: str) -> dict:
 
     data = _ask(prompt, "natural_language_search")
     if data is None:
-        return {"ok": False, "filter": None, "results": [],
-                "message": "AI did not return a usable answer - use the normal filters instead."}
-    data.pop("_model", None)
+        return {"ok": False, "filter": None, "results": [], "model": None, "engine": engine_name(),
+                "message": f"{engine_name()} did not return a usable answer - use the normal filters instead."}
+    model = data.pop("_model", None)
     clean = validate_filter(data, redactor)
     if clean is None:
-        return {"ok": False, "filter": data, "results": [],
+        return {"ok": False, "filter": data, "results": [], "model": model, "engine": engine_name(),
                 "message": "AI filter failed validation and was ignored."}
     results = database.search(conn, ip=clean.get("ip"), user=clean.get("user"),
                               severity=clean.get("severity"), after=clean.get("after_time"),
                               before=clean.get("before_time"), text=clean.get("text"))
-    return {"ok": True, "filter": clean, "results": results,
+    return {"ok": True, "filter": clean, "results": results, "model": model, "engine": engine_name(),
             "message": f"{len(results)} event(s) matched the AI-proposed filter."}
 
 

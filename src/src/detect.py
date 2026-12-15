@@ -20,6 +20,24 @@ Rules:
       cleared Security log (1102)                         -> WARN..CRITICAL, technique per command
   R9  one account guessed from 5+ IPs (10+ failures in 10 min), each IP below the R1
       threshold                                            -> HIGH     T1110   distributed brute force
+
+Behaviour rules that do not need to know the exploit, so they also catch zero-days by what
+the attacker does next:
+  R10 a web server (www-data, nginx, w3wp.exe...) starts a shell, script interpreter or download
+      tool (sh, bash, curl, wget, nc, python, cmd.exe, powershell.exe...)
+                                                           -> CRITICAL T1059   remote code execution
+  R11 a request answered 2xx to a path no other client ever asked for, made after the server's
+      first BASELINE_REQUESTS requests, that is a POST/PUT/PATCH/DELETE or returned an unusually
+      large answer, and matched no R5 signature            -> WARN (HIGH if the IP also scanned/attacked) T1190
+  R12 per-host baselines, each only after the host has some history:
+        new-login    an account logs in to a host for the first time, after 30 logins in a row by
+                     known accounts                                   -> WARN  T1078
+        odd-hour     an account with 10+ logins logs in more than an hour away from any hour it
+                     used before                                      -> WARN  T1078
+        new-process  a parent (or account) -> program pair never seen on that host, after 30
+                     process starts in a row with no new pair          -> WARN  T1059
+  R13 a host connects out to an external address it never talked to before, within
+      OUTBOUND_WINDOW_SECONDS after a HIGH/CRITICAL alert on that host -> HIGH  T1071  callback / exfil
 """
 import bisect
 import re
@@ -34,7 +52,47 @@ from src import database, normalize, parsers
 # ---------------------------------------------------------------------------
 # Events the rules look at. Everything else (normal page views, session open/close, cron...)
 # is skipped while loading, so a timeline of millions of lines does not have to fit in memory.
-RULE_KINDS = {"auth_fail", "auth_success", "sudo", "process", "account_created", "log_cleared"}
+RULE_KINDS = {"auth_fail", "auth_success", "sudo", "process", "account_created", "log_cleared", "net_out"}
+
+# Zero-day / behaviour rule settings (R10-R13)
+BASELINE_REQUESTS = 200          # R11: a web server's first requests only teach what is normal
+BIG_ANSWER_FACTOR = 10           # R11: "unusually large" = 10x the server's median 2xx answer ...
+BIG_ANSWER_MIN_BYTES = 10_000    # ... and at least 10 KB
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+BASELINE_LOGINS = 30             # R12: a host's accounts count as known after this many logins in a row
+                                 #      with no new account (a stable baseline, not just "some history")
+BASELINE_USER_LOGINS = 10        # R12: an account needs this many logins before an hour counts as odd
+BASELINE_PROCESSES = 30          # R12: the same for parent -> program pairs
+OUTBOUND_WINDOW_SECONDS = 15 * 60
+
+
+class _WebProfile:
+    """What the web servers normally see, gathered while the events stream past (R11)."""
+    def __init__(self):
+        self.clients = defaultdict(set)      # (host, path shape) -> client IPs (at most 2 kept)
+        self.seen = defaultdict(int)         # host -> requests so far
+        self.sizes = defaultdict(list)       # host -> sizes of 2xx answers
+        self.candidates = []                 # 2xx requests that may be first-of-their-kind
+
+    def add(self, e: dict, host):
+        key = (host, path_shape(e.get("path", "")))
+        if len(self.clients[key]) < 2:
+            self.clients[key].add(e.get("source_ip"))
+        self.seen[host] += 1
+        if 200 <= (e.get("status") or 0) < 300:
+            self.sizes[host].append(e.get("bytes") or 0)
+            if self.seen[host] > BASELINE_REQUESTS and not e.get("attack"):
+                self.candidates.append({k: e[k] for k in ("id", "timestamp_utc", "source_ip", "path", "method",
+                                                          "status", "bytes", "source_file", "log_format")}
+                                       | {"host": host, "key": key})
+
+
+def path_shape(path: str) -> str:
+    """'/api/orders/1234?x=1' -> '/api/orders/{n}': ids and hashes do not make a path new."""
+    p = str(path or "").split("?", 1)[0].lower()
+    p = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "{id}", p)
+    p = re.sub(r"\b[0-9a-f]{12,}\b", "{h}", p)
+    return re.sub(r"\d+", "{n}", p)
 
 
 def _relevant(e: dict) -> bool:
@@ -43,12 +101,15 @@ def _relevant(e: dict) -> bool:
     return e.get("kind") == "http" and (e.get("status") == 404 or bool(e.get("attack")))
 
 
-def _load(conn) -> list[dict]:
-    """The events the rules need, sorted by UTC time, with details re-read from the raw line."""
+def _load(conn, web: "_WebProfile" = None) -> list[dict]:
+    """The events the rules need, sorted by UTC time, with details re-read from the raw line.
+    If `web` is given, every web request also feeds that profile (for R11)."""
     hosts = parsers.analyst_hosts(database.get_source_notes(conn))
     events = []
     for e in database.iter_events(conn):
         e.update(parsers.details_from_raw(e["log_format"], e["raw_log"]))
+        if web is not None and e.get("kind") == "http":
+            web.add(e, parsers.host_for(e["source_file"], e, hosts) or e["source_file"])
         if not _relevant(e):
             continue
         del e["raw_log"]                       # read above; the rules never need it again (saves memory)
@@ -377,8 +438,140 @@ def rule_distributed_brute_force(events, flagged_ips: set):
 # ---------------------------------------------------------------------------
 # Run everything
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Behaviour rules: catch an unknown exploit by what happens after it (R10-R13)
+# ---------------------------------------------------------------------------
+def rule_web_server_shell(events):
+    """R10: a web server account or process starts a shell, interpreter or download tool."""
+    grouped = defaultdict(list)
+    for e in events:
+        if e.get("kind") != "process":
+            continue
+        program = e.get("program") or parsers.short_program(e.get("command"))
+        if parsers.is_web_actor(e.get("username"), e.get("parent")) and parsers.SHELL_TOOLS.match(program):
+            grouped[(e.get("host"), e.get("parent") or e.get("username"))].append(e)
+    found = []
+    for (host, who), hits in grouped.items():
+        progs = ", ".join(sorted({h.get("program") or parsers.short_program(h.get("command")) for h in hits}))
+        found.append(_detection(
+            "R10-web-server-shell", "CRITICAL", "T1059",
+            "Web server started a shell or tool",
+            f"The web server ('{who}') on {host} started {progs} ({len(hits)} time(s)). Web servers do not "
+            "normally run shells: this is what remote code execution looks like, whatever bug was used.",
+            hits, user=hits[0].get("username")))
+    return found
+
+
+def rule_rare_web_request(web: "_WebProfile", attacker_ips: set):
+    """R11: a success on a path nobody else ever asked for, made with a write method or a huge answer."""
+    medians = {h: sorted(s)[len(s) // 2] for h, s in web.sizes.items() if s}
+    grouped = defaultdict(list)
+    for c in web.candidates:
+        if len(web.clients[c["key"]]) > 1:
+            continue                                  # other clients use this path too: it is normal
+        big = c["bytes"] >= max(BIG_ANSWER_MIN_BYTES, BIG_ANSWER_FACTOR * medians.get(c["host"], 0))
+        if c["method"] in WRITE_METHODS or big:
+            c["why"] = f"{c['method']}, {c['bytes']} bytes" + (" (unusually large)" if big else "")
+            grouped[(c["host"], c["source_ip"])].append(c)
+    found = []
+    for (host, ip), hits in grouped.items():
+        severity = "HIGH" if ip in attacker_ips else "WARN"
+        paths = "; ".join(sorted({f"{h['path'].split('?')[0]} ({h['why']})" for h in hits})[:5])
+        found.append(_detection(
+            "R11-rare-web-request", severity, "T1190",
+            "Never-seen request succeeded",
+            f"{ip} got a success from {host} on path(s) no other client ever used: {paths}"
+            + (". The same address also scanned or attacked." if severity == "HIGH" else "."),
+            hits, ip=ip))
+    return found
+
+
+def rule_new_behaviour(events, already: set):
+    """R12: first login of an account on a host, a login at an hour never used, a new process pair."""
+    found = []
+    host_logins, host_users = defaultdict(int), defaultdict(set)     # logins since the last new account
+    user_hours, user_count = defaultdict(set), defaultdict(int)
+    host_procs, host_pairs = defaultdict(int), defaultdict(set)
+    for e in events:
+        kind, host, user = e.get("kind"), e.get("host"), e.get("username")
+        if kind == "auth_success" and host and user:
+            new_user = user not in host_users[host]
+            if host_logins[host] >= BASELINE_LOGINS and new_user:
+                found.append(_detection(
+                    "R12-new-login", "WARN", "T1078", "First login of this account on this host",
+                    f"'{user}' logged in to {host} from {e.get('source_ip')} for the first time "
+                    f"(after {host_logins[host]} logins in a row by its known accounts).", [e],
+                    ip=e.get("source_ip"), user=user))
+            hour = e["dt"].hour
+            hours = user_hours[user]
+            if user_count[user] >= BASELINE_USER_LOGINS and not ({hour, (hour - 1) % 24, (hour + 1) % 24} & hours):
+                found.append(_detection(
+                    "R12-odd-hour", "WARN", "T1078", "Login at an unusual hour",
+                    f"'{user}' logged in to {host} at {hour:02d}:xx UTC; in {user_count[user]} earlier logins "
+                    f"they only used hours {', '.join(f'{h:02d}' for h in sorted(hours))}.", [e],
+                    ip=e.get("source_ip"), user=user))
+            host_logins[host] = 0 if new_user else host_logins[host] + 1
+            host_users[host].add(user)
+            hours.add(hour)
+            user_count[user] += 1
+        elif kind == "process" and host:
+            program = e.get("program") or parsers.short_program(e.get("command"))
+            pair = (e.get("parent") or f"user {user}", program)
+            new_pair = pair not in host_pairs[host]
+            if host_procs[host] >= BASELINE_PROCESSES and new_pair and e["id"] not in already:
+                found.append(_detection(
+                    "R12-new-process", "WARN", "T1059", "New process on this host",
+                    f"{pair[0]} started {program} on {host}, which never happened before "
+                    f"({host_procs[host]} process starts in a row matched known pairs).", [e], user=user))
+            host_procs[host] = 0 if new_pair else host_procs[host] + 1
+            host_pairs[host].add(pair)
+    return found
+
+
+def rule_new_outbound(events, detections, by_id: dict):
+    """R13: a host calls a new external address soon after a serious alert on that host."""
+    from src import exports                                   # here to avoid an import cycle
+    anchors = defaultdict(list)                               # host -> times of serious alerts
+    for d in detections:
+        if database.SEVERITY_RANK[d["severity"]] < database.SEVERITY_RANK["HIGH"]:
+            continue
+        for i in d["event_ids"]:
+            e = by_id.get(i)
+            if e and e.get("host"):
+                anchors[e["host"]].append(e["dt"])
+    for times in anchors.values():
+        times.sort()
+    seen, grouped = defaultdict(set), defaultdict(list)
+    for e in events:
+        if e.get("kind") != "net_out" or not e.get("host") or not e.get("dst"):
+            continue
+        host, dst = e["host"], e["dst"]
+        new = dst not in seen[host]
+        seen[host].add(dst)
+        if not new or not exports.is_external(dst):
+            continue
+        times = anchors.get(host, [])
+        k = bisect.bisect_right(times, e["dt"])
+        if k and (e["dt"] - times[k - 1]).total_seconds() <= OUTBOUND_WINDOW_SECONDS:
+            e["after"] = int((e["dt"] - times[k - 1]).total_seconds())
+            grouped[(host, dst)].append(e)
+        elif (host, dst) in grouped:
+            grouped[(host, dst)].append(e)
+    found = []
+    for (host, dst), hits in grouped.items():
+        ports = ", ".join(sorted({str(h.get("port")) for h in hits if h.get("port")}))
+        found.append(_detection(
+            "R13-new-outbound", "HIGH", "T1071", "New outbound connection after an alert",
+            f"{host} connected to {dst}" + (f" (port {ports})" if ports else "")
+            + f" for the first time, {hits[0]['after']} s after a serious alert on {host}. "
+            "This is how a reverse shell, a second-stage download or data theft starts.",
+            hits, ip=dst))
+    return found
+
+
 def run_detections(conn) -> list[dict]:
-    events = _load(conn)
+    web = _WebProfile()
+    events = _load(conn, web)
     brute, brute_logins = rule_brute_force(events)
     lateral, lateral_logins = rule_lateral_movement(events)
     flagged = {d["source_ip"] for d in brute if d["rule"] == "R1-brute-force"}
@@ -387,6 +580,18 @@ def run_detections(conn) -> list[dict]:
                   + rule_sensitive_commands(events)
                   + rule_scan_then_exploit(events)
                   + rule_attack_patterns(events))
+    # Behaviour rules (R10-R13): they find what an unknown exploit leads to.
+    shell = rule_web_server_shell(events)
+    attacker_ips = {d["source_ip"] for d in detections
+                    if d["rule"].startswith(("R3-", "R4-", "R5-")) and d["source_ip"]}
+    shell_ids = {i for d in shell for i in d["event_ids"]}
+    detections += (shell + rule_rare_web_request(web, attacker_ips)
+                   + rule_new_behaviour(events, shell_ids))
+    by_id = {e["id"]: e for e in events}
+    by_id.update({c["id"]: c for c in web.candidates})
+    for c in web.candidates:
+        c.setdefault("dt", normalize.from_iso(c["timestamp_utc"]))
+    detections += rule_new_outbound(events, detections, by_id)
     detections.sort(key=lambda d: (d["first_seen"], d["rule"]))
     database.save_detections(conn, detections)
     return detections

@@ -25,6 +25,7 @@ TACTICS = [
     ("TA0006", "Credential Access", "Stealing passwords"),
     ("TA0008", "Lateral Movement", "Moving to other hosts"),
     ("TA0009", "Collection", "Gathering data"),
+    ("TA0011", "Command and Control", "Calling home"),
     ("TA0040", "Impact", "Destroying or locking data"),
 ]
 
@@ -47,6 +48,8 @@ TECHNIQUE_TACTICS = {
     "T1098": ["Persistence"],
     "T1053.005": ["Persistence", "Execution"],
     "T1059.001": ["Execution"],
+    "T1059": ["Execution"],
+    "T1071": ["Command and Control"],
     "T1003.001": ["Credential Access"],
     "T1003.002": ["Credential Access"],
     "T1070.001": ["Defense Evasion"],
@@ -60,7 +63,7 @@ SHORT_LABELS = {"T1003.008": "read /etc/shadow", "T1136.001": "add user", "T1098
                 "T1053.003": "edit cron", "T1548.001": "set SUID", "T1005": "dump DB",
                 "T1098": "add to admins", "T1003.002": "dump SAM", "T1003.001": "dump LSASS",
                 "T1490": "delete backups", "T1053.005": "add task", "T1059.001": "encoded PowerShell",
-                "T1070.001": "clear log"}
+                "T1070.001": "clear log", "T1059": "ran a program"}
 R5_LABELS = {"R5-sqli": "SQL injection", "R5-lfi": "path traversal", "R5-cmdi": "command injection",
              "R5-xss": "XSS", "R5-log4shell": "Log4Shell"}
 
@@ -201,6 +204,20 @@ def _build(conn, detections: list) -> "_Graph":
             how = "logon" if login["log_format"] == parsers.WINEVT else "SSH"
             g.edge(pivot, host_node(login), f"{how} as {login['username']}", sev)
             g.edge(host_node(login), account_node(login), "valid account", sev)
+        elif rule == "R10-web-server-shell":
+            progs = sorted({e["details"].get("program") or "?" for e in events})
+            run = g.node(f"exec:{_host(first, first['details'], hosts)}", "code execution\n" + ", ".join(progs[:4]),
+                         "shell")
+            g.edge(host_node(first), run, f"web server ran {len(events)} program(s)", sev)
+        elif rule == "R11-rare-web-request":
+            g.edge(ip_node(d["source_ip"]), host_node(first),
+                   f"never-seen {first['details'].get('method', 'request')}", sev)
+        elif rule == "R12-new-login":
+            g.edge(host_node(first), account_node(first), "first login here", sev)
+        elif rule == "R13-new-outbound":
+            port = first["details"].get("port")
+            g.edge(host_node(first), g.node(f"ip:{d['source_ip']}", d["source_ip"], "attacker"),
+                   "callback" + (f" :{port}" if port else ""), sev)
         elif rule == "R7-privilege-escalation" or rule.startswith("R8-"):
             for e in events:
                 if e["details"].get("kind") in ("process", "account_created", "log_cleared"):
@@ -259,7 +276,8 @@ TECHNIQUE_NAMES = {
     "T1005": "Data from Local System", "T1098": "Account Manipulation",
     "T1053.005": "Scheduled Task", "T1059.001": "PowerShell", "T1003.001": "LSASS Memory",
     "T1003.002": "Security Account Manager", "T1070.001": "Clear Windows Event Logs",
-    "T1490": "Inhibit System Recovery",
+    "T1490": "Inhibit System Recovery", "T1059": "Command and Scripting Interpreter",
+    "T1071": "Application Layer Protocol",
 }
 
 
@@ -318,6 +336,12 @@ def _action(rule: str, d: dict, events: list, details: dict) -> str:
         return "became root with sudo"
     if rule.startswith("R8-"):
         return SHORT_LABELS.get(d["mitre"], d["title"])
+    if rule == "R10-web-server-shell":
+        return "web server ran " + ", ".join(sorted({e["details"].get("program") or "?" for e in events})[:4])
+    if rule == "R11-rare-web-request":
+        return f"never-seen {details.get('method', '')} {details.get('path', '').split('?')[0]}".replace("  ", " ")
+    if rule == "R13-new-outbound":
+        return f"called out to {d.get('source_ip')}" + (f":{details['port']}" if details.get("port") else "")
     return d["title"]
 
 

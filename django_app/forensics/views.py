@@ -1728,6 +1728,8 @@ def api_ai_narrative(request):
         model = result.get("model") or ("Gemini AI" if source == "ai" else "Rule-based Engine")
         headline = "Guarded AI Incident Narrative" if source == "ai" else "Rule-Based Incident Summary"
         return JsonResponse({
+            "engine": result.get("engine"),
+            "why": result.get("why"),
             "headline": headline,
             "narrative": text,
             "text": text,
@@ -1771,6 +1773,8 @@ def api_ai_ask(request):
 
         return JsonResponse({
             "ok": ok,
+            "model": out.get("model"),
+            "engine": out.get("engine"),
             "answer": "\n".join(parts),
             "filter": flt,
             "count": len(results),

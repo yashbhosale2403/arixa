@@ -10,7 +10,9 @@ FOLLOW="--follow /var/log/auth.log=${LAB_HOST}/auth.log"
 if [ "$ROLE" = "web" ]; then
     mkdir -p /var/log/nginx && rm -f /var/log/nginx/access.log && touch /var/log/nginx/access.log
     nginx
-    FOLLOW="$FOLLOW --follow /var/log/nginx/access.log=${LAB_HOST}/access.log"
+    touch /var/log/syslog
+    (cd /lab && python3 -u hostlog.py) &
+    FOLLOW="$FOLLOW --follow /var/log/nginx/access.log=${LAB_HOST}/access.log --follow /var/log/syslog=${LAB_HOST}/syslog"
 fi
 echo "[lab] $LAB_HOST up (TZ=$TZ, clock offset ${CLOCK_OFFSET_SECONDS:-0} s)"
 exec python3 -u /lab/arixa_agent.py --host "$LAB_HOST" $FOLLOW

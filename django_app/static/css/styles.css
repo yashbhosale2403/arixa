@@ -2627,3 +2627,6 @@ a.exp-row:focus-visible, .exp-chip:focus-visible { outline: 2px solid var(--acce
 /* Evidence manifest: "Show all" row under the newest files */
 .evidence-more-row td { text-align: center; padding: 14px; color: var(--muted); font-size: 0.8rem; }
 .evidence-more-row td span { margin-right: 10px; }
+
+/* Why the AI story fell back to the rule-based summary */
+.ai-why { margin: 0 0 12px; font-size: 0.82rem; border-left-color: var(--s-warn, #EAB308); }

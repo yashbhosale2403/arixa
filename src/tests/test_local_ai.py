@@ -217,7 +217,7 @@ def test_story_reports_how_well_it_is_backed(monkeypatch):
     monkeypatch.setattr(ai_helper, "_ask_gemini", lambda p, f: {"narrative": "Root was tried [#1].", "_model": "g"})
     result = ai_helper.explain_incident(_case())
     assert result["verification"] == {"cited": 1, "verified": 1, "alerts": 1, "alerts_cited": 1,
-                                      "events_sent": 1, "events_flagged": 1}
+                                      "events_sent": 1, "events_flagged": 1, "sentences_removed": 0}
     saved = json.loads(config.AI_SUMMARY_PATH.read_text(encoding="utf-8"))
     assert saved["verification"]["verified"] == 1
 
@@ -240,3 +240,65 @@ def test_warm_up_runs_once_and_only_when_needed(monkeypatch):
         monkeypatch.setattr(local_ai, "status", lambda fresh=False, st=state: {**base, **st})
         assert local_ai.warm_up_in_background() is False
     assert calls == [1]
+
+
+# --- both AI features follow the Local / Cloud switch ------------------------
+def test_story_and_question_both_use_the_selected_engine(monkeypatch):
+    calls = []
+    monkeypatch.setattr(local_ai, "ready", lambda: (True, "fake"))
+    monkeypatch.setattr(local_ai, "model", lambda: "qwen2.5:7b")
+    monkeypatch.setattr(local_ai, "generate", lambda p: calls.append("local") or json.dumps(
+        {"narrative": "Root [#1].", "severity": ["HIGH"]}))
+    monkeypatch.setattr(ai_helper, "_ask_gemini", lambda p, f: calls.append("cloud") or
+                        {"narrative": "Root [#1].", "severity": ["HIGH"], "_model": "gemini"})
+    ai_helper.set_mode("local")
+    story = ai_helper.explain_incident(_case())
+    answer = ai_helper.natural_language_search(_case(), "high events?")
+    assert calls == ["local", "local"]
+    assert story["model"] == answer["model"] == "qwen2.5:7b (local)"
+    calls.clear()
+    ai_helper.set_mode("cloud")
+    ai_helper.explain_incident(_case())
+    answer = ai_helper.natural_language_search(_case(), "high events?")
+    assert calls == ["cloud", "cloud"] and answer["model"] == "gemini"
+
+
+def test_a_rejected_story_gets_one_corrected_retry(monkeypatch):
+    ai_helper.set_mode("local")
+    prompts = []
+    replies = iter([{"narrative": "Root [#1, #77]."}, {"narrative": "Root [#1]."}])
+    monkeypatch.setattr(local_ai, "ready", lambda: (True, "fake"))
+    monkeypatch.setattr(local_ai, "model", lambda: "qwen2.5:7b")
+    monkeypatch.setattr(local_ai, "generate", lambda p: prompts.append(p) or json.dumps(next(replies)))
+    result = ai_helper.explain_incident(_case())
+    assert result["source"] == "ai"
+    assert "#77" in prompts[1] and "REJECTED" in prompts[1]   # told what was wrong
+
+
+def test_a_story_rejected_twice_says_why(monkeypatch):
+    ai_helper.set_mode("local")
+    monkeypatch.setattr(local_ai, "ready", lambda: (True, "fake"))
+    monkeypatch.setattr(local_ai, "model", lambda: "qwen2.5:7b")
+    monkeypatch.setattr(local_ai, "generate", lambda p: json.dumps({"narrative": "Root [#77]."}))
+    result = ai_helper.explain_incident(_case())
+    assert result["source"] == "rule-based"
+    assert "Local AI (qwen2.5:7b)" in result["why"] and "not flagged" in result["why"]
+    assert sum("AI_ANSWER_REJECTED" in l for l in _custody()) == 2
+
+
+def test_sentences_citing_unflagged_events_are_removed_whole(monkeypatch):
+    ai_helper.set_mode("local")
+    monkeypatch.setattr(local_ai, "ready", lambda: (True, "fake"))
+    monkeypatch.setattr(local_ai, "model", lambda: "qwen2.5:7b")
+    story = "IP_1 tried root [#1]. Then many logins happened [#40, #41]. Root was the target [#1]."
+    monkeypatch.setattr(local_ai, "generate", lambda p: json.dumps({"narrative": story}))
+    result = ai_helper.explain_incident(_case())
+    assert result["source"] == "ai"
+    assert "#40" not in result["text"] and "many logins" not in result["text"]
+    assert "Root was the target [#1]." in result["text"]
+    assert result["verification"]["sentences_removed"] == 1
+    assert any("AI_SENTENCES_REMOVED" in l for l in _custody())
+    # If most of the story is unsupported, the whole story is still thrown away.
+    monkeypatch.setattr(local_ai, "generate", lambda p: json.dumps(
+        {"narrative": "A [#1]. B [#40]. C [#41]."}))
+    assert ai_helper.explain_incident(_case())["source"] == "rule-based"

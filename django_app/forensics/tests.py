@@ -427,7 +427,7 @@ class TimelinePagingTests(TestCase):
 
     def test_attack_overview_and_clicking_a_technique(self):
         data = self.client.get("/api/attack-overview/").json()
-        self.assertEqual(len(data["matrix"]), 10)
+        self.assertEqual(len(data["matrix"]), 11)          # incl. Command and Control (R13)
         brute = next(t for c in data["matrix"] for t in c["techniques"] if t["id"] == "T1110")
         self.assertTrue(brute["fired"])
         self.assertTrue(data["path"]["incidents"])
