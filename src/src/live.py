@@ -299,14 +299,18 @@ def _loop():
         alerts.baseline(conn)                  # alerts already in the case were seen before live mode
     except Exception as exc:                   # noqa: BLE001 - never stop the worker over alerts
         _status["error"] = f"alerts: {type(exc).__name__}: {exc}"
-    pending, last = False, 0.0
+    pending, last, took = False, 0.0, 0.0
     while _status["running"]:
         try:
             n = process_once(conn)
             _status["events"] += n
             pending = pending or n > 0
-            if pending and time.time() - last >= DETECT_EVERY_SECONDS:
+            # On a big case one pass of the rules takes seconds; resting twice that long between
+            # passes keeps the web pages that share this process responsive.
+            if pending and time.time() - last >= max(DETECT_EVERY_SECONDS, 2 * took):
+                started = time.time()
                 detect.run_detections(conn)
+                took = time.time() - started
                 alerts.notify_new(conn)        # Slack / Discord / webhook, sent in the background
                 pipeline.write_gaps_file(conn)
                 if config.AI_SUMMARY_PATH.exists():

@@ -132,6 +132,15 @@ class FirebaseLoginTests(TestCase):
             client.post("/login/", {"username": "admin", "password": "admin"})
             self.assertNotIn("analyst_logged_in", client.session)
 
+    def test_signing_in_on_a_second_browser_keeps_the_first_signed_in(self):
+        first, second = Client(), Client()
+        first.post("/login/", {"username": "admin", "password": "admin"})
+        self.assertEqual(first.get("/api/case/version/").status_code, 200)
+        second.post("/login/", {"username": "admin", "password": "admin"})
+        second.post("/login/", {"username": "admin", "password": "admin123"})   # a demo alias too
+        self.assertEqual(first.get("/api/case/version/").status_code, 200)
+        self.assertEqual(second.get("/api/case/version/").status_code, 200)
+
     def test_not_configured_server_refuses_firebase_tokens(self):
         with mock.patch.dict(os.environ, {"FIREBASE_PROJECT_ID": ""}):
             res, verify = self._post()
@@ -366,6 +375,19 @@ class TimelinePagingTests(TestCase):
         self.assertTrue(all(e["timestamp_utc"] <= mid for e in self.get(f"end={mid}")["events"]))
         self.assertEqual(self.get("last=5")["count"], 0)            # sample logs are old
 
+    def test_chart_bar_size(self):
+        ten = self.client.get("/api/events/?limit=1").json()
+        one = self.client.get("/api/events/?limit=1&bucket=1").json()
+        self.assertEqual(ten["bucket_minutes"], 10)
+        self.assertEqual(one["bucket_minutes"], 1)
+        self.assertEqual(sum(b["total"] for b in one["buckets"]), sum(b["total"] for b in ten["buckets"]))
+        self.assertGreater(len(one["buckets"]), len(ten["buckets"]))
+        # every minute between the first and last bar is there, empty or not
+        from datetime import datetime
+        times = [datetime.strptime(b["time"], "%Y-%m-%dT%H:%M:%SZ") for b in one["buckets"] if b["time"] != "unknown"]
+        self.assertTrue(all((b - a).total_seconds() == 60 for a, b in zip(times, times[1:])))
+        self.assertEqual(self.client.get("/api/events/?limit=1&bucket=7").json()["bucket_minutes"], 10)
+
     def test_summary_cards_follow_the_filters(self):
         whole = self.get()["kpis"]
         failed = self.get("etype=login_failed")
@@ -441,3 +463,68 @@ class TimelinePagingTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["kind"], "discord")
         self.assertEqual(post.call_count, 1)
+
+
+class EvidenceListTests(TestCase):
+    """A live case files thousands of evidence segments: the dashboard prints only the newest few
+    (plus any that fail their check) and fetches the rest on request."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from src import pipeline
+        self.tmp = Path(tempfile.mkdtemp())
+        self.saved = {name: getattr(config, name) for name in validate.PATH_SETTINGS}
+        validate._point_config_at(self.tmp / "case")
+        pipeline.ingest([config.SAMPLE_LOGS_DIR / "scenario2_web_exploit",
+                         config.SAMPLE_LOGS_DIR / "scenario3_multi_timezone"], verbose=False)
+        self.files = [m["evidence_file"] for m in evidence.load_manifest()]
+        self.assertGreaterEqual(len(self.files), 3)
+        self.client = Client()
+        self.client.force_login(User.objects.create_user("lead"))
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(config, name, value)
+        validate._remove(self.tmp)
+
+    def shown(self):
+        page = self.client.get("/").content.decode()
+        return [f for f in self.files if f'data-file="{f}"' in page], page
+
+    def test_only_the_newest_files_are_printed(self):
+        with mock.patch("forensics.views.EVIDENCE_ROWS_SHOWN", 2):
+            shown, page = self.shown()
+        self.assertEqual(sorted(shown), sorted(self.files[-2:]))
+        self.assertIn("data-evidence-all", page)
+        self.assertIn(f"Show all {len(self.files)} files", page)
+
+    def test_a_tampered_file_is_always_printed(self):
+        oldest = evidence.evidence_path(evidence.load_manifest()[0])
+        oldest.chmod(0o666)
+        oldest.write_text("tampered\n", encoding="utf-8")
+        with mock.patch("forensics.views.EVIDENCE_ROWS_SHOWN", 1):
+            shown, _ = self.shown()
+        self.assertIn(self.files[0], shown)
+        self.assertIn(self.files[-1], shown)
+
+    def test_the_full_list_is_read_only(self):
+        before = len(evidence.read_custody_log())
+        data = self.client.get("/api/evidence/manifest/").json()
+        self.assertEqual([m["evidence_file"] for m in data["manifest"]], self.files)
+        self.assertTrue(data["all_ok"])
+        self.assertEqual(len(evidence.read_custody_log()), before)
+
+    def test_short_case_has_no_show_all_button(self):
+        self.assertNotIn("data-evidence-all", self.shown()[1])
+
+    def test_clock_check_is_reused_until_the_case_changes(self):
+        from src import pipeline
+        from forensics import views
+        views._clock_cache.update(settings=None, events=None, at=0.0, value=[])
+        with mock.patch("forensics.views.clockcheck.check", return_value=[]) as check:
+            self.client.get("/")
+            self.client.get("/")
+            self.assertEqual(check.call_count, 1)
+            pipeline.ingest([config.SAMPLE_LOGS_DIR / "scenario1_ssh_bruteforce"], verbose=False)
+            self.client.get("/")
+            self.assertEqual(check.call_count, 2)       # new logs and nothing streaming: worked out again

@@ -481,6 +481,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // ---------------------------------------------------------------------------
   const TL_PAGE = 200, TL_MAX_ROWS = 1000;
   const tl = { params: "", start: 0, end: 0, count: 0, total: 0, busy: false, seq: 0 };
+  // Minutes per bar on the activity chart: 1 in live mode (attacks show up at once), 10 otherwise.
+  const LIVE_DASH = !!document.getElementById("filter-follow");
+  let chartBucket = LIVE_DASH ? 1 : 10;
   let tlObserver = null;
 
   function tlRowHtml(e) {
@@ -575,6 +578,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const params = new URLSearchParams(tl.params);
     params.set("limit", limit);
     if (anchor === "end") params.set("anchor", "end"); else params.set("offset", offset);
+    params.set("bucket", chartBucket);
 
     return fetch(`/api/events/?${params.toString()}`)
       .then(r => r.json())
@@ -741,6 +745,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (window.timelineChart && quiet) {          // live refresh: new numbers, same chart, no animation
       const ch = window.timelineChart;
       ch.data.labels = labels;
+      ch.$arixaTimes = buckets.map(b => b.time); ch.$arixaBucket = chartBucket;
       [critical, high, warn, info].forEach((d, i) => { ch.data.datasets[i].data = d; });
       const scroller = document.getElementById("tl-chart-scroll");
       const atEnd = scroller && scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 8;
@@ -756,6 +761,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const ctx = canvas.getContext("2d");
     window.timelineChart = new Chart(ctx, {
       type: "bar",
+      plugins: [nowMarker],
       data: {
         labels: labels,
         datasets: [
@@ -794,6 +800,9 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
     });
+    window.timelineChart.$arixaTimes = buckets.map(b => b.time);
+    window.timelineChart.$arixaBucket = chartBucket;
+    window.timelineChart.update("none");
     // Live: open on the newest times. Uploaded case: open on the start of the incident.
     const scroller = document.getElementById("tl-chart-scroll");
     if (scroller) requestAnimationFrame(() => {
@@ -805,11 +814,61 @@ document.addEventListener("DOMContentLoaded", () => {
   // The chart gets at least 64 px per 10-minute bar; when that is wider than the card, the chart
   // scrolls sideways (arrow buttons, arrow keys, trackpad) instead of squashing the labels.
   const CHART_BAR_PX = 64;
+  const BAR_PX_FOR = { 1: 18, 5: 36, 10: 64, 60: 64 };   // thinner bars when there are many of them
+
+  // Bar-size buttons above the chart.
+  function paintBucketButtons() {
+    document.querySelectorAll(".tl-bucket [data-bucket]").forEach(b => {
+      const on = +b.dataset.bucket === chartBucket;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+  paintBucketButtons();
+  document.querySelectorAll(".tl-bucket [data-bucket]").forEach(b => b.addEventListener("click", () => {
+    const m = +b.dataset.bucket;
+    if (m === chartBucket) return;
+    chartBucket = m;
+    paintBucketButtons();
+    if (window.timelineChart) { window.timelineChart.destroy(); window.timelineChart = null; }
+    fetchTimelineEvents(true);
+  }));
+
+  // Live: a dashed "now" marker on the bar that holds the current time.
+  const nowMarker = {
+    id: "arixaNow",
+    afterDatasetsDraw(chart) {
+      if (!LIVE_DASH) return;
+      const times = chart.$arixaTimes || [];
+      const i = times.length - 1;
+      if (i < 0) return;
+      const start = Date.parse(times[i]);
+      if (!(Date.now() < start + 2 * chart.$arixaBucket * 60000)) return;   // newest bar is not "now"
+      const meta = chart.getDatasetMeta(0);
+      const bar = meta && meta.data[i];
+      if (!bar) return;
+      const { ctx, chartArea } = chart;
+      ctx.save();
+      ctx.strokeStyle = "#3B82F6"; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(bar.x, chartArea.top + 12); ctx.lineTo(bar.x, chartArea.bottom); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "600 10px Inter, sans-serif"; ctx.textAlign = "center";
+      const w = ctx.measureText("now").width + 10;
+      const lx = Math.max(w / 2 + 2, Math.min(bar.x, chart.width - w / 2 - 2));   // keep the tag inside the chart
+      ctx.fillStyle = "#3B82F6";
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(lx - w / 2, chartArea.top, w, 14, 7); else ctx.rect(lx - w / 2, chartArea.top, w, 14);
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.fillText("now", lx, chartArea.top + 10.5);
+      ctx.restore();
+    },
+  };
   function sizeChartScroll(n) {
     const scroller = document.getElementById("tl-chart-scroll");
     const inner = document.getElementById("tl-chart-inner");
     if (!scroller || !inner) return;
-    const want = n * CHART_BAR_PX;                 // CSS min-width:100% fills the card when it is short
+    const want = n * (BAR_PX_FOR[chartBucket] || CHART_BAR_PX);                 // CSS min-width:100% fills the card when it is short
     if (inner.style.width !== want + "px") inner.style.width = want + "px";
   }
   function updateChartArrows() {
@@ -1863,6 +1922,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }, 4500);
   }
 
+  // The dashboard prints only the newest evidence files; "Show all" fetches the whole manifest.
+  let evidenceShowAll = false;
+  function loadAllEvidence() {
+    const btn = document.querySelector("[data-evidence-all]");
+    if (btn) { btn.disabled = true; btn.textContent = "Loading…"; }
+    return fetch("/api/evidence/manifest/", { credentials: "same-origin" })
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`answered ${r.status}`))))
+      .then(updateEvidenceUi)
+      .catch(err => {
+        if (btn) { btn.disabled = false; btn.textContent = "Show all files"; }
+        console.warn("Evidence list:", err);
+      });
+  }
+  document.addEventListener("click", ev => {
+    if (ev.target.closest("[data-evidence-all]")) loadAllEvidence();
+  });
+
   function updateEvidenceUi(data) {
     if (!data) return;
     // An empty case (fresh start, or just reset) has nothing to verify: that is "no evidence yet",
@@ -1944,7 +2020,10 @@ document.addEventListener("DOMContentLoaded", () => {
     // 4. Update Evidence Manifest Table
     const manifestTbody = document.getElementById("evidence-manifest-tbody");
     if (manifestTbody && data.manifest && data.manifest.length > 0) {
-      manifestTbody.innerHTML = data.manifest.map(m => {
+      evidenceShowAll = true;
+      const rows = data.manifest.slice().reverse();
+      const ordered = rows.filter(m => m.status !== "OK").concat(rows.filter(m => m.status === "OK"));
+      manifestTbody.innerHTML = ordered.map(m => {
         const isOk = m.status === "OK";
         const rowBg = isOk ? "" : "background:rgba(239,68,68,0.06)";
         const statusHtml = isOk
@@ -2611,6 +2690,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const liveChip = document.getElementById("chip-live");
   const serverHtml = {};
   let caseVersion = null, knownDetections = null, livePaused = false, liveBusy = false, lastRefresh = 0;
+  let lastRefreshTook = 0;
   let lastStreaming = [];
 
   if (hasCase) {
@@ -2627,6 +2707,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function refreshDashboard(hard = false) {
     liveBusy = true;
+    const refreshStarted = Date.now();
     return fetch(window.location.pathname + window.location.search, { credentials: "same-origin" })
       .then(r => {
         if (!r.ok || r.redirected) throw new Error(`dashboard answered ${r.status}`);
@@ -2639,6 +2720,8 @@ document.addEventListener("DOMContentLoaded", () => {
           const fresh = doc.querySelector(sel), cur = document.querySelector(sel);
           if (!fresh || !cur || serverHtml[sel] === fresh.innerHTML) return;
           serverHtml[sel] = fresh.innerHTML;
+          // the analyst opened the full evidence list: refresh that, do not fold it back to the newest rows
+          if (sel === "#evidence-manifest-tbody" && evidenceShowAll) { loadAllEvidence(); return; }
           cur.innerHTML = fresh.innerHTML;
           if (sel === "section.kpis") { applyKpis(lastKpis); return; }   // numbers just change, no flash
           cur.classList.remove("live-flash");
@@ -2657,7 +2740,7 @@ document.addEventListener("DOMContentLoaded", () => {
         fetchTimelineEvents(!hard);
         return renderInteractiveAttackGraph(!hard);   // hard: rebuild the graph with a fresh layout
       })
-      .finally(() => { liveBusy = false; lastRefresh = Date.now(); });
+      .finally(() => { liveBusy = false; lastRefresh = Date.now(); lastRefreshTook = lastRefresh - refreshStarted; });
   }
 
   function renderLiveChip() {
@@ -2684,8 +2767,78 @@ document.addEventListener("DOMContentLoaded", () => {
     return overlay && overlay.style.display !== "none";
   }
 
+  // ---- New-alert pop-ups: one card per alert that was not on the page before, newest rules
+  //      first; clicking it opens the Detections tab at that alert.
+  function detectionCards() {
+    const m = new Map();
+    document.querySelectorAll("#detections-card-container .detection-card").forEach(c => {
+      m.set(`${c.dataset.rule}|${c.dataset.title}|${c.dataset.seen || ""}`, c);   // the same rule can fire again later
+    });
+    return m;
+  }
+  let knownDetKeys = new Set(detectionCards().keys());
+  const SEV_ORDER = { CRITICAL: 0, HIGH: 1, WARN: 2, MEDIUM: 2, LOW: 3, INFO: 3 };
+  function announceNewDetections() {
+    const now = detectionCards();
+    const fresh = [...now.entries()].filter(([k]) => !knownDetKeys.has(k)).map(([, c]) => c)
+      .sort((a, b) => (SEV_ORDER[a.dataset.sev] ?? 9) - (SEV_ORDER[b.dataset.sev] ?? 9));
+    knownDetKeys = new Set(now.keys());
+    fresh.slice(0, 3).forEach((c, i) => setTimeout(() => showAlertToast(c), i * 350));
+    if (fresh.length > 3) setTimeout(() => showForensicToast(`+${fresh.length - 3} more new alerts on the Detections tab`, "danger"), 1100);
+  }
+  function openDetection(rule, title, seen) {
+    const nav = document.querySelector('.nav-item[data-tab="detections"]');
+    if (nav) nav.click();
+    const cards = document.getElementById("detections-card-container");
+    const tableBtn = cards && cards.style.display === "none";
+    const card = [...document.querySelectorAll("#detections-card-container .detection-card")]
+      .find(c => c.dataset.rule === rule && c.dataset.title === title && (!seen || c.dataset.seen === seen));
+    const row = [...document.querySelectorAll("#detections-table-container tbody tr[data-rule]")]
+      .find(r => r.dataset.rule === rule && (!title || r.textContent.includes(title)));
+    const target = (tableBtn ? row : card) || card || row;
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.remove("det-flash"); void target.offsetWidth; target.classList.add("det-flash");
+  }
+  function showAlertToast(card) {
+    let box = document.getElementById("alert-toasts");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "alert-toasts";
+      box.setAttribute("aria-live", "assertive");
+      document.body.appendChild(box);
+    }
+    const sev = (card.dataset.sev || "INFO").toUpperCase(), rule = card.dataset.rule, title = card.dataset.title;
+    const t = document.createElement("div");
+    t.className = `alert-toast sev-${sev.toLowerCase()}`;
+    t.setAttribute("role", "alert");
+    t.innerHTML = `<button type="button" class="at-close" aria-label="Dismiss">&times;</button>
+      <div class="at-top"><span class="at-dot"></span><span class="at-kind">New ${escapeHtml(sev.toLowerCase())} alert</span>
+        ${card.dataset.mitre ? `<span class="at-mitre">${escapeHtml(card.dataset.mitre)}</span>` : ""}</div>
+      <div class="at-title">${escapeHtml(title)}</div>
+      <div class="at-foot"><span>${escapeHtml(rule)}${card.dataset.seen ? " · " + escapeHtml(card.dataset.seen) : ""}</span><span class="at-open">View &rarr;</span></div>`;
+    const close = () => { t.classList.add("out"); setTimeout(() => t.remove(), 300); };
+    t.addEventListener("click", ev => {
+      if (!ev.target.closest(".at-close")) openDetection(rule, title, card.dataset.seen);
+      close();
+    });
+    box.append(t);                                   // most severe first, as they are announced
+    while (box.children.length > 4) box.firstElementChild.remove();
+    requestAnimationFrame(() => t.classList.add("in"));
+    let timer = setTimeout(close, 10000);
+    t.addEventListener("mouseenter", () => clearTimeout(timer));
+    t.addEventListener("mouseleave", () => { timer = setTimeout(close, 4000); });
+  }
+  window.arixaAnnounceDetections = announceNewDetections;   // for checks from the console
+
+  let reloadRequested = false;   // set once a reload starts: the next poll must not cancel it with another
+  function reloadOnce(how) {
+    if (reloadRequested) return;
+    reloadRequested = true;
+    if (how) window.location.replace(how); else window.location.reload();
+  }
   function pollCase() {
-    if (document.hidden || liveBusy) return;
+    if (document.hidden || liveBusy || reloadRequested) return;
     fetch("/api/case/version/", { credentials: "same-origin" })
       .then(r => (r.ok ? r.json() : null))
       .then(v => {
@@ -2697,26 +2850,24 @@ document.addEventListener("DOMContentLoaded", () => {
         const picked = document.getElementById("file-input");
         if (v.asset_v && window.ARIXA_ASSET_V && v.asset_v !== window.ARIXA_ASSET_V &&
             !analysisRunning() && !(picked && picked.files && picked.files.length)) {
-          window.location.reload();
+          reloadOnce();
           return;
         }
         // Live mode opened on an empty case: load the full dashboard as soon as logs arrive.
-        if (document.getElementById("live-waiting") && v.events > 0) { window.location.replace("/"); return; }
+        if (document.getElementById("live-waiting") && v.events > 0) { reloadOnce("/"); return; }
         if (caseVersion === null) { caseVersion = v.version; knownDetections = v.detections; return; }
         if (v.version === caseVersion || livePaused || analysisRunning()) return;
         if (!hasCase) {                              // empty start page: open the dashboard once data exists
           const picked = document.getElementById("file-input");
-          if (v.events > 0 && !(picked && picked.files && picked.files.length)) window.location.reload();
+          if (v.events > 0 && !(picked && picked.files && picked.files.length)) reloadOnce();
           return;
         }
-        if (Date.now() - lastRefresh < LIVE_MIN_GAP_MS) return;   // at most one refresh every few seconds
-        const newAlerts = v.detections - knownDetections;
+        // at most one refresh every few seconds, longer when the last one was slow (a big case)
+        if (Date.now() - lastRefresh < Math.max(LIVE_MIN_GAP_MS, 3 * lastRefreshTook)) return;
         caseVersion = v.version;
         knownDetections = v.detections;
         refreshDashboard()
-          .then(() => {
-            if (newAlerts > 0) showForensicToast(`${newAlerts} new alert${newAlerts === 1 ? "" : "s"} from live logs`, "danger");
-          })
+          .then(() => announceNewDetections())
           .catch(err => { caseVersion = null; console.warn("Live refresh:", err); });
       })
       .catch(() => {});

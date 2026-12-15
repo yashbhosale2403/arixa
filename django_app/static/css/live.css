@@ -192,3 +192,27 @@
 .lab-legend li i.off { background: #94A3B8; } .lab-legend li i.error { background: #EF4444; }
 
 .lab-legend ul { max-width: calc(100vw - 32px); }
+
+/* Full attack chain panel */
+.chain-hero { margin: 4px 0 14px; padding: 14px 16px; border: 1px solid rgba(239,68,68,.35); border-radius: 12px;
+  background: linear-gradient(135deg, rgba(239,68,68,.07), rgba(249,115,22,.04)); }
+.chain-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.chain-text { display: flex; flex-direction: column; gap: 3px; max-width: 560px; }
+.chain-text b { font-size: 0.98rem; }
+.chain-text span { font-size: 0.8rem; color: var(--muted); }
+#chain-run { font-weight: 700; padding: 9px 18px; }
+.chain-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; counter-reset: st; }
+.chain-steps li { counter-increment: st; position: relative; font-size: 0.72rem; font-weight: 600; color: var(--muted); text-align: center;
+  padding: 6px 4px 6px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); transition: background .3s, color .3s, border-color .3s; }
+.chain-steps li::before { content: counter(st) ". "; opacity: .7; }
+.chain-steps li.done { background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.45); color: #DC2626; }
+.chain-steps li.now { background: #EF4444; border-color: #EF4444; color: #fff; animation: chainNow 1.1s ease-in-out infinite; }
+[data-theme="dark"] .chain-steps li.done { color: #F87171; }
+@keyframes chainNow { 50% { box-shadow: 0 0 0 4px rgba(239,68,68,.25); } }
+.chain-status { margin-top: 8px; font-size: 0.78rem; color: var(--muted); min-height: 1em; }
+.chain-status.running { color: #DC2626; font-weight: 600; }
+.chain-status.ok { color: #15803D; font-weight: 600; }
+[data-theme="dark"] .chain-status.ok { color: #4ADE80; } [data-theme="dark"] .chain-status.running { color: #F87171; }
+.atk-single-h { margin: 6px 0 8px; font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+@media (max-width: 640px) { .chain-steps { grid-template-columns: repeat(3, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .chain-steps li.now { animation: none; } }

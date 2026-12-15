@@ -1,8 +1,10 @@
+import copy
 import io
 import json
 import os
 import re
 import stat
+import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -73,7 +75,10 @@ def _ensure_demo_users():
             user = User.objects.filter(username=uname).first()
             if not user:
                 user = User.objects.create_user(username=uname, password=info["password"])
-            else:
+            elif not user.check_password(info["password"]):
+                # Only when it really differs: a new hash (even of the same password) ends every
+                # other open session for this account, so signing in on one browser would log
+                # out all the others.
                 user.set_password(info["password"])
             parts = info["name"].split()
             user.first_name = parts[0]
@@ -113,10 +118,37 @@ GRAPH_PALETTE = {
 }
 
 
+CLOCK_REUSE_SECONDS = 20
+_clock_cache = {"settings": None, "events": None, "at": 0.0, "value": []}
+
+
+def _streaming_now() -> bool:
+    """True while a live server has sent lines in the last 30 seconds."""
+    return any(s.get("seconds_since_last") is not None and s["seconds_since_last"] < 30
+               for s in live.status()["sources"])
+
+
 def _clock_findings(conn) -> list:
-    """Clock check: each source's clock error as the logs themselves show it (src/clockcheck.py)."""
+    """Clock check: each source's clock error as the logs themselves show it (src/clockcheck.py).
+    It reads every event, so the result is kept: it is reused while the events are unchanged, and
+    while logs stream in it is worked out again at most every CLOCK_REUSE_SECONDS. A change to the
+    clock settings (an applied fix) always gets a fresh answer."""
     try:
-        return clockcheck.check(conn, pipeline.load_source_settings())
+        settings_now = pipeline.load_source_settings()
+        events_now = (str(config.DB_PATH),
+                      *conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM timeline_events").fetchone())
+        # only the clock fields matter: the newest evidence file changes with every sealed live segment
+        clock_settings = {k: {f: v.get(f) for f in ("timezone", "skew_seconds", "year", "host")}
+                          for k, v in settings_now.items() if isinstance(v, dict)}
+        same_settings = _clock_cache["settings"] == clock_settings
+        if same_settings and (_clock_cache["events"] == events_now
+                              or (time.time() - _clock_cache["at"] < CLOCK_REUSE_SECONDS
+                                  and _clock_cache["events"][0] == events_now[0] and _streaming_now())):
+            return copy.deepcopy(_clock_cache["value"])
+        value = clockcheck.check(conn, settings_now)
+        _clock_cache.update(settings=clock_settings, events=events_now, at=time.time(),
+                            value=copy.deepcopy(value))
+        return value
     except Exception:
         return []
 
@@ -299,7 +331,8 @@ def _get_case_context(conn, request=None):
         "ai_summary": ai_summary,
         "kill_chain": kc,
         "attack_graph_dot": dot,
-        "manifest": manifest_rows,
+        "manifest": _manifest_page(manifest_rows),
+        "manifest_total": len(manifest_rows),
         "custody": custody_entries,
         "custody_actions": sorted(list(actions)),
         "gaps": gaps,
@@ -340,13 +373,11 @@ def login_view(request):
             if user is None and username in DEMO_ANALYSTS and (password in accepted_passwords or password == DEMO_ANALYSTS[username]["password"]):
                 from django.contrib.auth.models import User
                 user = User.objects.filter(username=username).first()
-                if user:
-                    user.set_password(password)
-                    user.save()
-                    user = authenticate(request, username=username, password=password)
+                # An accepted demo alias signs in as is; the stored password is left alone so
+                # other open sessions for this account stay signed in.
 
             if user is not None:
-                login(request, user)
+                login(request, user, backend="django.contrib.auth.backends.ModelBackend")
                 analyst_info = DEMO_ANALYSTS.get(username, {
                     "role": "Forensic Investigator",
                     "clearance": "Level 3 (Standard DFIR)",
@@ -508,7 +539,7 @@ def start(request):
     uploads = {}
     for m in evidence.load_manifest():
         label = m.get("source_label") or ""
-        if label.startswith("live__"):
+        if "live__" in label:          # live segments, also ones re-filed under evidence/
             continue
         row = uploads.setdefault(label, {"label": label, "size": 0, "when": ""})
         row["size"] += m.get("size_bytes") or 0
@@ -773,6 +804,30 @@ def enrich_event_geo(e: dict) -> dict:
 TIMELINE_PAGE_MAX = 1000          # most rows one /api/events/ page may return
 
 
+BUCKET_MINUTES = (1, 5, 10, 60)
+MAX_FILLED_BUCKETS = 3000
+
+
+def _fill_bucket_gaps(buckets, minutes):
+    """Add empty buckets between the first and last one, so a quiet stretch shows as a gap on the
+    chart instead of the bars closing up. Skipped when that would mean too many bars."""
+    keys = sorted(k for k in buckets if k != "unknown")
+    if len(keys) < 2:
+        return
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    try:
+        first, last = datetime.strptime(keys[0], fmt), datetime.strptime(keys[-1], fmt)
+    except ValueError:
+        return
+    step = timedelta(minutes=minutes)
+    if (last - first) / step > MAX_FILLED_BUCKETS:
+        return
+    cur = first
+    while cur < last:
+        cur += step
+        buckets.setdefault(cur.strftime(fmt), {"CRITICAL": 0, "HIGH": 0, "WARN": 0, "INFO": 0, "total": 0})
+
+
 def _int_param(request, name, default, low, high):
     try:
         value = int(request.GET.get(name, default))
@@ -869,13 +924,19 @@ def api_events(request):
 
         filtered.append(e)
 
-    # Activity timeline calculation (buckets)
+    # Activity chart: events per bucket of 1, 5, 10 (default) or 60 minutes, UTC.
+    try:
+        bucket_min = int(request.GET.get("bucket", "10"))
+    except ValueError:
+        bucket_min = 10
+    if bucket_min not in BUCKET_MINUTES:
+        bucket_min = 10
     buckets = {}
     for e in filtered:
         t = e.get("timestamp_utc", "")
-        # Bucket by 10-minute intervals: YYYY-MM-DDTHH:M0:00Z
-        if len(t) >= 16:
-            bucket_key = t[:15] + "0:00Z"
+        if len(t) >= 16 and t[13] == ":":
+            m = int(t[14:16]) // bucket_min * bucket_min if bucket_min < 60 else 0
+            bucket_key = f"{t[:14]}{m:02d}:00Z"
         else:
             bucket_key = "unknown"
         if bucket_key not in buckets:
@@ -884,6 +945,7 @@ def api_events(request):
         if sev in buckets[bucket_key]:
             buckets[bucket_key][sev] += 1
         buckets[bucket_key]["total"] += 1
+    _fill_bucket_gaps(buckets, bucket_min)
 
     sorted_buckets = [
         {"time": k, **v} for k, v in sorted(buckets.items(), key=lambda x: x[0])
@@ -919,6 +981,7 @@ def api_events(request):
         "offset": offset,
         "events": page,
         "buckets": sorted_buckets,
+        "bucket_minutes": bucket_min,
         "severities": sev_counts,
         "kpis": kpis,
     })
@@ -1357,6 +1420,24 @@ def api_load_scenario(request, name):
         stats = pipeline.ingest(folders)
 
     return JsonResponse({"success": True, "scenario": name, "stats": stats})
+
+
+EVIDENCE_ROWS_SHOWN = 50
+
+
+def _manifest_page(rows: list) -> list:
+    """What the dashboard prints of the evidence manifest: every file that fails its check, then the
+    newest EVIDENCE_ROWS_SHOWN others, newest first. A live case files thousands of segments and
+    printing them all made the page megabytes long; "Show all" loads the rest on request."""
+    bad = [r for r in reversed(rows) if r["status"] != "OK"]
+    good = [r for r in reversed(rows) if r["status"] == "OK"][:EVIDENCE_ROWS_SHOWN]
+    return bad + good
+
+
+@analyst_required
+def api_evidence_manifest(request):
+    """The whole evidence manifest with each copy's check result. Read-only: adds no custody line."""
+    return JsonResponse(_get_evidence_status_payload())
 
 
 def _get_evidence_status_payload():
@@ -1823,12 +1904,15 @@ def _attack_detections(attack: dict) -> list[dict]:
     return [matched[r] for r in expected if r in matched]
 
 
-def _lab_state(request) -> dict:
+def _lab_state(request, catalog=True) -> dict:
+    """Lab state for the Live Lab page. The attack catalogue never changes while the server runs,
+    so the 2-second poll leaves it out (catalog=False) once the page has it."""
     import time as _time
     on = labctl.enabled() and _is_local(request)
     state = {"enabled": on, "docker": bool(labctl.docker_path()) if on else False,
-             "job": labctl.job(), "attack": labctl.attack(), "containers": [],
-             "attacks": labctl.catalog() if on else [], "levels": list(labctl.LEVELS)}
+             "job": labctl.job(), "attack": labctl.attack(), "containers": []}
+    if catalog:
+        state.update(attacks=labctl.catalog() if on else [], levels=list(labctl.LEVELS))
     if on and state["docker"]:
         if _time.time() - _containers_cache["at"] > 3 or labctl.job()["running"]:
             _containers_cache.update(at=_time.time(), rows=labctl.containers())
@@ -1886,7 +1970,7 @@ def api_live_updates(request):
                  "applied_skew": f.get("applied_skew"), "explain": f.get("explain")} for f in clock]
     return JsonResponse({"events_total": total, "events": events, "alerts": alerts, "clock": findings,
                          "flagged_ids": sorted(flagged)[-5000:],
-                         "live": live.status(), "lab": _lab_state(request),
+                         "live": live.status(), "lab": _lab_state(request, catalog=request.GET.get("catalog") == "1"),
                          "tz": {k: v.get("timezone") for k, v in settings.items() if v.get("live")}})
 
 

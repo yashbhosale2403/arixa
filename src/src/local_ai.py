@@ -71,9 +71,11 @@ _status_cache = {"at": 0.0, "value": None}
 
 
 def status(fresh: bool = False) -> dict:
-    """{"running", "model", "model_ready", "loaded", "gpu", "error"}; cached for 3 s."""
-    if not fresh and _status_cache["value"] and time.time() - _status_cache["at"] < 3:
-        return _status_cache["value"]
+    """{"running", "model", "model_ready", "loaded", "gpu", "error"}; cached for 3 s, or 20 s while the
+    model server is down (each failed check waits out a time-out, which slowed every page)."""
+    cached = _status_cache["value"]
+    if not fresh and cached and time.time() - _status_cache["at"] < (3 if cached["running"] else 20):
+        return cached
     info = {"running": False, "model": None, "model_ready": False, "loaded": False, "gpu": None, "error": None}
     try:
         info["model"] = model()

@@ -3,7 +3,8 @@
   "use strict";
   const POLL_MS = 2000;
   const MAX_EVENTS = 6000;
-  const HOST_ORDER = ["web01", "bastion", "db01"];
+  // Lanes follow the network and the usual attack path: the DMZ first, then the internal LAN.
+  const HOST_ORDER = ["web01", "bastion", "app01", "dc01", "db01", "files01", "ws01"];
   const SEV_RANK = { CRITICAL: 0, HIGH: 1, WARN: 2, INFO: 3 };
   const SEV_COLOR = { CRITICAL: "#EF4444", HIGH: "#F97316", WARN: "#EAB308", INFO: "#64748B" };
 
@@ -25,7 +26,7 @@
     const prevTotal = fromStart ? null : state.total;
     let more = true, data = null, added = 0, first = fromStart;
     while (more) {
-      const q = first ? `tail=${TAIL}` : `since=${state.maxId}`;
+      const q = (first ? `tail=${TAIL}` : `since=${state.maxId}`) + (attackMenuBuilt ? "" : "&catalog=1");
       const r = await fetch(`/api/live/updates/?${q}`, { headers: { "X-Requested-With": "XMLHttpRequest" } });
       if (r.status === 401 || r.redirected) { location.href = "/login/?next=/live/"; return; }
       if (!r.ok) throw new Error(`updates: HTTP ${r.status}`);
@@ -230,6 +231,35 @@
     document.querySelectorAll("#attack-level-help .level-row").forEach((r) => r.classList.toggle("active", r.dataset.level === v));
   }
 
+  // The full-chain panel: six stage pills that fill in as the attack's STEP lines arrive.
+  function paintChain(at, ready) {
+    const steps = document.querySelectorAll("#chain-steps li"), status = $("chain-status"), btn = $("chain-run");
+    if (!steps.length) return;
+    const mine = at.name === "full" && (at.running || at.started);
+    const step = mine ? (at.running ? Math.min(at.step || 1, steps.length) : steps.length + 1) : 0;
+    steps.forEach((li, i) => {
+      li.className = i + 1 < step ? "done" : (i + 1 === step && at.running ? "now" : "");
+    });
+    $("chain-hero").classList.toggle("running", mine && !!at.running);
+    if (mine && at.running) {
+      btn.innerHTML = "Running…";
+      status.className = "chain-status running";
+      status.textContent = `Stage ${Math.min(at.step || 1, steps.length)} of ${steps.length} · ${at.label || "running"}`;
+    } else {
+      btn.innerHTML = "&#9889; Run full attack chain";
+      if (!ready && !at.running) { status.className = "chain-status"; status.textContent = "Start the lab to run it."; }
+      else if (mine && at.started) {
+        const det = at.detected || [];
+        status.className = "chain-status " + (det.length ? "ok" : "pending");
+        status.innerHTML = det.length
+          ? `&#10004; ARIXA raised ${det.length} alert${det.length === 1 ? "" : "s"}: ` +
+            det.map((d) => `${esc(d.title)}${d.mitre ? ` <span class="atk-mitre">${esc(d.mitre)}</span>` : ""}`).join(", ")
+          : "Finished — waiting for ARIXA to analyse…";
+      } else if (at.running) { status.className = "chain-status"; status.textContent = "Another attack is running — wait for it to finish."; }
+      else { status.className = "chain-status"; status.textContent = ""; }
+    }
+  }
+
   let attackMenuBuilt = false;
   function renderAttackMenu(lab, attackerUp, busy) {
     const wrap = $("attack-menu-wrap");
@@ -241,7 +271,7 @@
             high: "High – loud, many lines" }[l] || l)}</option>`).join("");
       $("attack-level").addEventListener("change", showLevelHelp);
       showLevelHelp();
-      $("attack-menu").innerHTML = lab.attacks.map((a) => `
+      $("attack-menu").innerHTML = lab.attacks.filter((a) => a.name !== "full").map((a) => `
         <div class="atk" data-atk-card="${esc(a.name)}">
           <div class="atk-head"><span class="atk-title">${esc(a.title)}</span><span class="atk-mitre">${esc(a.mitre)}</span></div>
           <div class="atk-blurb">${esc(a.blurb)}</div>
@@ -255,6 +285,7 @@
     const at = lab.attack;
     const ready = attackerUp && !busy;
     document.querySelectorAll("[data-attack]").forEach((b) => { b.disabled = !ready || at.running; });
+    paintChain(at, ready);
     document.querySelectorAll("[data-atk-card]").forEach((card) => {
       const name = card.getAttribute("data-atk-card");
       const s = card.querySelector("[data-atk-status]");

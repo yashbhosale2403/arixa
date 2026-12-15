@@ -571,11 +571,18 @@
     <div id="tab-timeline" class="tab-pane" style="display:none">
       <div class="section">Event Activity Over Time (UTC)</div>
       <div class="card tl-chart-card">
-        <div class="tl-chart-legend" aria-hidden="true">
-          <span><i style="background:#EF4444"></i>Critical</span>
-          <span><i style="background:#F97316"></i>High</span>
-          <span><i style="background:#EAB308"></i>Warn</span>
-          <span><i style="background:#64748B"></i>Info</span>
+        <div class="tl-chart-head">
+          <div class="tl-chart-legend" aria-hidden="true">
+            <span><i style="background:#EF4444"></i>Critical</span>
+            <span><i style="background:#F97316"></i>High</span>
+            <span><i style="background:#EAB308"></i>Warn</span>
+            <span><i style="background:#64748B"></i>Info</span>
+          </div>
+          <div class="tl-bucket" role="group" aria-label="Minutes per bar">
+            <button type="button" data-bucket="1">1 min</button>
+            <button type="button" data-bucket="10">10 min</button>
+            <button type="button" data-bucket="60">1 h</button>
+          </div>
         </div>
         <div class="tl-chart-frame">
           <button type="button" class="tl-chart-arrow left" id="tl-chart-left" aria-label="Scroll chart to earlier times" hidden>&#8249;</button>
@@ -745,7 +752,7 @@
       <!-- VIEW 2: Incident Cards Feed (Zero Horizontal Crawl) -->
       <div id="detections-card-container" style="display:none;width:100%;overflow-x:hidden">
         {% for d in detections %}
-          <div class="detection-card card-sev-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.04)">
+          <div class="detection-card card-sev-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}" data-sev="{{ d.severity }}" data-title="{{ d.title }}" data-seen="{{ d.first_seen }}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.04)">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="sev sev-{{ d.severity|lower }}">{{ d.severity }}</span>
@@ -893,6 +900,14 @@
                 <td colspan="4" style="text-align:center;color:var(--muted);padding:24px">No evidence collected.</td>
               </tr>
             {% endfor %}
+            {% if manifest_total > manifest|length %}
+              <tr class="evidence-more-row">
+                <td colspan="4">
+                  <span>Showing the newest {{ manifest|length }} of {{ manifest_total }} evidence files{% if not all_ok %} (every file that fails its check is listed){% endif %}.</span>
+                  <button type="button" class="btn btn-secondary btn-sm" data-evidence-all>Show all {{ manifest_total }} files</button>
+                </td>
+              </tr>
+            {% endif %}
           </tbody>
         </table>
       </div>

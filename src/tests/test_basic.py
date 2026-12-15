@@ -420,3 +420,13 @@ def test_scorecard_for_the_server_never_moves_this_process_paths(monkeypatch):
     assert {name: getattr(config, name) for name in validate.PATH_SETTINGS} == before
     monkeypatch.setattr(validate.subprocess, "run", lambda *a, **k: pytest.fail("not cached"))
     assert validate.run_isolated() is first                # unchanged code and samples: cached
+
+
+def test_collecting_an_evidence_copy_reuses_its_record(tmp_path):
+    original = tmp_path / "src" / "auth.log"
+    original.parent.mkdir()
+    original.write_text("Oct  9 02:31:15 h sshd[1]: test\n", encoding="utf-8")
+    entry = evidence.collect(original)
+    again = evidence.collect(evidence.evidence_path(entry))   # e.g. a folder run that included evidence/
+    assert again == entry
+    assert len(evidence.load_manifest()) == 1

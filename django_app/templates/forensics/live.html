@@ -94,6 +94,18 @@
       </div>
       <p class="live-note">Each attack targets only the lab's own containers and runs a little differently every time.
         Click one, watch it land on the timeline, and see which rule ARIXA fires.</p>
+      <div class="chain-hero" id="chain-hero">
+        <div class="chain-top">
+          <div class="chain-text"><b>Full attack chain</b>
+            <span>The whole intrusion in one click: six stages across the lab, one after another. Watch it build on the timeline.</span></div>
+          <button type="button" class="btn btn-danger" data-attack="full" id="chain-run">&#9889; Run full attack chain</button>
+        </div>
+        <ol class="chain-steps" id="chain-steps" aria-label="Attack chain stages">
+          <li>Recon</li><li>Web exploit</li><li>Break-in</li><li>Pivot</li><li>Data theft</li><li>Persistence</li>
+        </ol>
+        <div class="chain-status" id="chain-status" aria-live="polite"></div>
+      </div>
+      <h4 class="atk-single-h">Or run one stage on its own</h4>
       <div class="attack-menu" id="attack-menu" aria-label="Attack menu"></div>
     </div>
   </section>

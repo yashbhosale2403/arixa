@@ -20,6 +20,7 @@ urlpatterns = [
     path('api/load-samples/', views.api_load_samples, name='api_load_samples'),
     path('api/load-scenario/<str:name>/', views.api_load_scenario, name='api_load_scenario'),
     path('api/verify/', views.api_verify, name='api_verify'),
+    path('api/evidence/manifest/', views.api_evidence_manifest, name='api_evidence_manifest'),
     path('api/tamper/', views.api_tamper, name='api_tamper'),
     path('api/restore-evidence/', views.api_restore_evidence, name='api_restore_evidence'),
     path('api/reset/', views.api_reset, name='api_reset'),

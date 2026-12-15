@@ -166,6 +166,14 @@ def collect(original_path) -> dict:
     """
     original = Path(original_path).resolve()
     file_hash = sha256_file(original)
+
+    # Already one of our evidence copies (a folder run that included evidence/): that copy is
+    # recorded, so return its entry instead of filing the copy as a new source.
+    if original.parent == config.EVIDENCE_DIR.resolve():
+        for entry in load_manifest():
+            if entry["evidence_file"] == original.name and entry["sha256"] == file_hash:
+                return entry
+
     label = source_label(original)
 
     # Same label + same hash already collected? Reuse it - but only if the copy is still intact.
