@@ -7,7 +7,7 @@ run.py - command-line entry point.
     python run.py demo                                fresh run on all three sample scenarios
     python run.py validate                            score the tool against the three scenarios
     python run.py clock [--apply SOURCE SECONDS]      check every server's clock from its own logs
-    python run.py export                              Timesketch JSONL, plaso l2t CSV, STIX 2.1 IOCs
+    python run.py export                              Timesketch JSONL, plaso l2t CSV, STIX 2.1, ATT&CK Navigator layer
     python run.py bundle [--timestamp [--tsa URL]]    signed case ZIP (+ RFC 3161 time stamp if asked)
     python run.py verify-bundle ZIP [--key FINGERPRINT]  check a case ZIP offline
     python run.py bench [--lines 1000000]             speed + memory on synthetic logs of growing size
@@ -232,7 +232,7 @@ def main() -> None:
     p_clock = sub.add_parser("clock", help="check every server's clock from its own logs")
     p_clock.add_argument("--apply", nargs=2, metavar=("SOURCE", "SECONDS"),
                          help="re-parse SOURCE with this skew (recorded in the chain of custody)")
-    sub.add_parser("export", help="Timesketch JSONL, plaso l2t CSV and STIX 2.1 IOCs into output/exports/")
+    sub.add_parser("export", help="Timesketch JSONL, plaso l2t CSV, STIX 2.1 IOCs and ATT&CK Navigator layer into output/exports/")
     p_bundle = sub.add_parser("bundle", help="write the signed case ZIP into output/")
     p_bundle.add_argument("--timestamp", action="store_true",
                           help="add an RFC 3161 time stamp (sends only the seal's SHA-256 to the TSA)")

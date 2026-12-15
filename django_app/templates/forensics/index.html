@@ -38,7 +38,6 @@
         <a href="/start/" title="Back to the start page" style="margin-left:6px;color:var(--muted);text-decoration:none;font-weight:600;font-size:0.72rem;padding:2px 8px;border-radius:4px;background:rgba(255,255,255,0.06)">&#8962; Home</a>
         <a href="/logout/" class="btn-logout" title="Sign out of DFIR session" style="margin-left:6px;color:var(--muted);text-decoration:none;font-weight:600;font-size:0.72rem;padding:2px 8px;border-radius:4px;background:rgba(255,255,255,0.06);transition:all 0.2s" onmouseover="this.style.color='#EF4444'" onmouseout="this.style.color='var(--muted)'">&#x23FB; Sign Out</a>
       </div>
-      <a href="/live/" class="btn btn-secondary" style="font-size:0.78rem;padding:5px 12px" title="Stream logs live from servers (or the Docker lab)">&#128225; Live Lab</a>
       <button id="theme-toggle" class="btn btn-secondary" style="font-size:0.78rem;padding:5px 12px">
         &#9728;&#65039; Light mode
       </button>
@@ -123,6 +122,16 @@
       </div>
     </div>
 
+    {% if live_mode %}
+    <!-- Section: Live case (evidence streams in from connected servers, so no upload here) -->
+    <div>
+      <div class="section">Live case</div>
+      <div class="live-side-note">
+        <span class="live-waiting-dot" aria-hidden="true"></span>
+        <span>Evidence streams in from connected servers. Each batch is sealed with SHA-256 as it arrives.</span>
+      </div>
+    </div>
+    {% else %}
     <!-- Section: Add Evidence -->
     <div>
       <div class="section">Add evidence</div>
@@ -180,6 +189,7 @@
         </button>
       </div>
     </div>
+    {% endif %}
 
     <!-- Section: Search Filters -->
     <div>
@@ -224,6 +234,73 @@
         </select>
       </div>
 
+      {% if live_mode %}
+      <!-- Live mode: a rolling time window and auto-follow of the newest events -->
+      <div style="margin-top:10px">
+        <div class="section">Time window</div>
+        <div class="pills" id="pills-window">
+          <span class="pill-item win-pill" data-min="5">Last 5 min</span>
+          <span class="pill-item win-pill" data-min="15">15 min</span>
+          <span class="pill-item win-pill" data-min="60">1 hour</span>
+          <span class="pill-item win-pill active" data-min="">All</span>
+        </div>
+      </div>
+      <label class="filter-toggle" style="margin-top:10px">
+        <input type="checkbox" id="filter-follow" checked>
+        <span>Follow live <small>(keep the newest events in view)</small></span>
+      </label>
+      {% else %}
+      <!-- Upload mode: an exact UTC time range, event type and HTTP status -->
+      <div style="margin-top:8px">
+        <label class="section" style="display:block;margin-bottom:4px">Time range (UTC)</label>
+        <div class="filter-range">
+          <input type="datetime-local" step="1" id="filter-from" class="input" title="From (UTC)" aria-label="From (UTC)">
+          <input type="datetime-local" step="1" id="filter-to" class="input" title="To (UTC)" aria-label="To (UTC)">
+        </div>
+      </div>
+
+      <div style="margin-top:8px">
+        <label class="section" style="display:block;margin-bottom:4px">Event type</label>
+        <select id="filter-etype" class="select">
+          <option value="">All event types</option>
+          {% for key, label in event_types %}
+            <option value="{{ key }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div style="margin-top:8px">
+        <label class="section" style="display:block;margin-bottom:4px">HTTP status</label>
+        <select id="filter-http" class="select">
+          <option value="">All statuses</option>
+          {% for c in http_classes %}
+            <option value="{{ c }}">{{ c }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
+
+      <div style="margin-top:8px">
+        <label class="section" style="display:block;margin-bottom:4px">MITRE tactic</label>
+        <select id="filter-tactic" class="select">
+          <option value="">All tactics</option>
+          {% for t in filter_tactics %}
+            <option value="{{ t }}">{{ t }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div style="margin-top:8px">
+        <label class="section" style="display:block;margin-bottom:4px">Detection rule</label>
+        <select id="filter-rule" class="select">
+          <option value="">All rules</option>
+          {% for rule, title in filter_rules %}
+            <option value="{{ rule }}">{{ rule }} &middot; {{ title }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {{ tactic_techniques|json_script:"tactic-techniques" }}
+
       <button id="btn-reset-filters" class="btn btn-secondary btn-full" style="margin-top:12px;font-size:0.78rem">
         &#8634; Reset filters
       </button>
@@ -257,9 +334,8 @@
       <span class="live-waiting-dot" aria-hidden="true"></span>
       <div>
         <strong>Live mode &middot; waiting for the first logs</strong>
-        <span>Nothing has streamed into this case yet. Start the Docker lab or connect a server, and this dashboard fills in by itself.</span>
+        <span>Nothing has streamed into this case yet. Connect a server or build pipeline, and this dashboard fills in by itself.</span>
       </div>
-      <a href="/live/" class="btn btn-primary btn-sm">Open Live Lab</a>
     </div>
     {% endif %}
 
@@ -328,29 +404,30 @@
 
     <!-- KPIs Grid -->
     <section class="kpis">
+      <div class="kpis-filter-tag" id="kpis-filter-tag" hidden>&#9881; Showing numbers for the active filters</div>
       <div class="kpi" style="--k:#3B82F6">
         <div class="label">Total Events</div>
-        <div class="value">{{ stats.events }}</div>
-        <div class="sub">Across {{ stats.sources }} sources</div>
+        <div class="value" id="kpi-events-val">{{ stats.events }}</div>
+        <div class="sub" id="kpi-events-sub">Across {{ stats.sources }} sources</div>
       </div>
       <div class="kpi" style="--k:#F97316">
         <div class="label">Detections</div>
-        <div class="value">{{ stats.detections }}</div>
+        <div class="value" id="kpi-det-val">{{ stats.detections }}</div>
         <div class="sub">MITRE ATT&amp;CK rules</div>
       </div>
       <div class="kpi" style="--k:#EF4444">
         <div class="label">Critical &amp; High</div>
-        <div class="value">{{ crit_high_count }}</div>
+        <div class="value" id="kpi-crit-val">{{ crit_high_count }}</div>
         <div class="sub">Action required</div>
       </div>
       <div class="kpi" style="--k:#8B5CF6">
         <div class="label">Attacker IPs</div>
-        <div class="value">{{ all_ips|length }}</div>
+        <div class="value" id="kpi-ips-val">{{ all_ips|length }}</div>
         <div class="sub">Unique source IPs</div>
       </div>
       <div class="kpi" style="--k:#EC4899">
         <div class="label">Target Users</div>
-        <div class="value">{{ all_users|length }}</div>
+        <div class="value" id="kpi-users-val">{{ all_users|length }}</div>
         <div class="sub">Accounts targeted</div>
       </div>
       <div class="kpi" style="--k:#10B981" id="kpi-evidence-card">
@@ -369,7 +446,6 @@
       <button class="nav-item nav-item-validation" data-tab="validation">&#9889; Validation</button>
       <button class="nav-item" data-tab="gaps">&#9888;&#65039; Parsing Gaps</button>
       <button class="nav-item nav-item-ai" data-tab="ai">&#10024; AI Copilot</button>
-      <a class="nav-live" href="/live/" title="Stream logs live from servers (or the Docker lab)">&#128225; Live Lab</a>
     </nav>
 
     <!-- =========================================================================
@@ -452,7 +528,7 @@
           </thead>
           <tbody>
             {% for d in detections %}
-              <tr class="overview-detection-row table-row-{{ d.severity|lower }}">
+              <tr class="overview-detection-row table-row-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}">
                 <td class="cell-time">{{ d.first_seen }}</td>
                 <td style="width:96px;min-width:96px;text-align:center;white-space:nowrap"><span class="sev sev-{{ d.severity|lower }}">{{ d.severity }}</span></td>
                 <td><span class="mitre">{{ d.mitre }}</span><div style="font-family:Consolas,monospace;font-size:0.72rem;color:var(--muted);margin-top:2px">{{ d.rule }}</div></td>
@@ -494,8 +570,20 @@
          ========================================================================= -->
     <div id="tab-timeline" class="tab-pane" style="display:none">
       <div class="section">Event Activity Over Time (UTC)</div>
-      <div class="card" style="height:190px;position:relative;margin-bottom:18px">
-        <canvas id="timeline-chart"></canvas>
+      <div class="card tl-chart-card">
+        <div class="tl-chart-legend" aria-hidden="true">
+          <span><i style="background:#EF4444"></i>Critical</span>
+          <span><i style="background:#F97316"></i>High</span>
+          <span><i style="background:#EAB308"></i>Warn</span>
+          <span><i style="background:#64748B"></i>Info</span>
+        </div>
+        <div class="tl-chart-frame">
+          <button type="button" class="tl-chart-arrow left" id="tl-chart-left" aria-label="Scroll chart to earlier times" hidden>&#8249;</button>
+          <div class="tl-chart-scroll" id="tl-chart-scroll" tabindex="0" aria-label="Event activity chart, use the arrow keys to scroll">
+            <div class="tl-chart-inner" id="tl-chart-inner"><canvas id="timeline-chart"></canvas></div>
+          </div>
+          <button type="button" class="tl-chart-arrow right" id="tl-chart-right" aria-label="Scroll chart to later times" hidden>&#8250;</button>
+        </div>
       </div>
 
       <!-- Timeline Events Section Header with Filter Controls -->
@@ -528,7 +616,7 @@
         </button>
       </div>
 
-      <div class="table-responsive-detections">
+      <div class="table-responsive-detections" id="timeline-scroll">
         <table class="table-detections">
           <thead>
             <tr>
@@ -580,6 +668,18 @@
         </div>
       </div>
 
+      <!-- Signature hits: what the pattern-matching rules (R5, R8) matched, and the exact text -->
+      <section class="sig-panel" id="sig-panel" aria-labelledby="sig-title">
+        <div class="sig-top">
+          <div>
+            <div class="sig-title" id="sig-title">&#128270; Signature hits</div>
+            <div class="sig-sub">Log lines that match a known attack pattern (rules R5 and R8). Click a row to see the exact text that matched.</div>
+          </div>
+          <span class="sig-checked" id="sig-checked"></span>
+        </div>
+        <div id="sig-body"><div class="sig-empty">Loading signature hits&hellip;</div></div>
+      </section>
+
       <!-- VIEW 1: Fit-to-Screen Table View (Zero Horizontal Crawl) -->
       <div id="detections-table-container" class="table-responsive-detections">
         <table class="table-detections">
@@ -594,7 +694,7 @@
           </thead>
           <tbody>
             {% for d in detections %}
-              <tr class="detection-table-row table-row-{{ d.severity|lower }}">
+              <tr class="detection-table-row table-row-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}">
                 <td style="width:96px;min-width:96px;text-align:center;white-space:nowrap">
                   <span class="sev sev-{{ d.severity|lower }}">{{ d.severity }}</span>
                 </td>
@@ -645,7 +745,7 @@
       <!-- VIEW 2: Incident Cards Feed (Zero Horizontal Crawl) -->
       <div id="detections-card-container" style="display:none;width:100%;overflow-x:hidden">
         {% for d in detections %}
-          <div class="detection-card card-sev-{{ d.severity|lower }}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.04)">
+          <div class="detection-card card-sev-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.04)">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span class="sev sev-{{ d.severity|lower }}">{{ d.severity }}</span>
@@ -709,7 +809,7 @@
       <div id="evidence-integrity-banner" style="margin-top:14px">
         {% if not checks %}
           <div class="note" style="padding:12px 16px;border-radius:8px">
-            No evidence files in this case yet. Add logs (or start the live lab) and every file is hashed and copied here as it arrives.
+            No evidence files in this case yet. Add logs (or connect a live server) and every file is hashed and copied here as it arrives.
           </div>
         {% elif all_ok %}
           <div class="note" style="border-left-color:var(--ok-fg);background:rgba(16,185,129,0.08);color:var(--text);padding:12px 16px;border-radius:8px">
@@ -1146,51 +1246,90 @@
 <div class="modal-overlay" id="modal-export">
   <div class="modal-box">
     <button class="modal-close">&times;</button>
-    <div style="font-size:1.25rem;font-weight:700;margin-bottom:4px">Export Case Bundle</div>
-    <div style="font-size:0.8rem;color:var(--muted);margin-bottom:16px">
-      Download reports, raw data, or a complete forensic audit package.
+    <div class="exp-title">Export case</div>
+    <div class="exp-sub">Every file uses a format the security industry already knows. Pick what you need.</div>
+
+    <a href="/export/zip/" class="exp-row exp-main">
+      <span class="exp-icon">&#128230;</span>
+      <span class="exp-text">
+        <span class="exp-name">Complete case bundle</span>
+        <span class="exp-desc">Everything below, plus the evidence copies and custody log, in one sealed file.</span>
+      </span>
+      <span class="exp-chip">ZIP &#8595;</span>
+    </a>
+
+    <div class="exp-head">Report <span>for people to read</span></div>
+    <div class="exp-row exp-static">
+      <span class="exp-icon">&#128196;</span>
+      <span class="exp-text">
+        <span class="exp-name">NIST SP 800-61r3 Incident Report</span>
+        <span class="exp-desc">The full write-up: summary, timeline, IOCs and next steps.</span>
+        <span class="exp-formats">
+          <a href="/export/pdf/" class="exp-chip" title="Best for managers, legal and auditors">PDF &#8595;</a>
+          <a href="/export/html/" class="exp-chip" title="One web page, works offline">HTML &#8595;</a>
+          <a href="/export/md/" class="exp-chip" title="Plain text for Git, wikis and tickets">Markdown &#8595;</a>
+          <a href="/export/html/?view=1" target="_blank" class="exp-chip exp-chip-ghost" title="Open in a new tab to read or print">&#128065;&#65039; Preview</a>
+        </span>
+      </span>
     </div>
 
-    <div style="display:flex;flex-direction:column;gap:10px">
-      <a href="/export/zip/" class="btn btn-primary" style="text-align:left;justify-content:flex-start">
-        &#128230; Complete Case Bundle (.zip) &mdash; Reports, Evidence, CSVs, Custody Log
-      </a>
-      <div style="display:flex;gap:6px">
-        <a href="/export/html/" class="btn btn-secondary" style="flex:1;text-align:left;justify-content:flex-start">
-          &#127760; Incident Report (.html) &mdash; Interactive &amp; Self-Contained Web Document
-        </a>
-        <a href="/export/html/?view=1" target="_blank" class="btn btn-secondary" style="padding:8px 14px" title="Open and print in new tab">
-          &#128065;&#65039; View
-        </a>
-      </div>
-      <a href="/export/pdf/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#128196; Incident Report (.pdf) &mdash; Court/Executive Ready
-      </a>
-      <a href="/export/md/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#128221; Incident Report (.md) &mdash; Markdown Format
-      </a>
-      <a href="/export/csv/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#128202; Timeline Events (.csv) &mdash; Spreadsheet Data
-      </a>
-      <a href="/export/json/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#128187; Detections (.json) &mdash; Raw MITRE ATT&amp;CK Detections
-      </a>
-      <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-top:6px">For other forensic tools</div>
-      <a href="/export/timesketch/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#128336; Timesketch (.jsonl) &mdash; import straight into a Timesketch sketch
-      </a>
-      <a href="/export/l2t/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#128203; Super-timeline (l2t .csv) &mdash; plaso / log2timeline format for Timeline Explorer
-      </a>
-      <a href="/export/stix/" class="btn btn-secondary" style="text-align:left;justify-content:flex-start">
-        &#127919; Threat intel (STIX 2.1 .json) &mdash; attacker IPs and ATT&amp;CK techniques for a TIP / SIEM
-      </a>
-      <div style="font-size:0.75rem;color:var(--muted);line-height:1.45">
-        The case bundle is sealed: every file's SHA-256 is signed with this installation's Ed25519 key
-        {% if signing_key %}(<code>{{ signing_key.fingerprint }}</code>){% endif %}.
-        Check it offline on the Evidence tab or with <code>python run.py verify-bundle &lt;zip&gt;</code>.
-        The seal shows the export was not changed; it is not a forensic certification.
-      </div>
+    <div class="exp-head">Data <span>for spreadsheets and scripts</span></div>
+    <a href="/export/csv/" class="exp-row">
+      <span class="exp-icon">&#128202;</span>
+      <span class="exp-text">
+        <span class="exp-name">RFC 4180 Timeline Events</span>
+        <span class="exp-desc">Every event in time order (UTC). Opens in Excel.</span>
+      </span>
+      <span class="exp-chip">CSV &#8595;</span>
+    </a>
+    <a href="/export/json/" class="exp-row">
+      <span class="exp-icon">&#128680;</span>
+      <span class="exp-text">
+        <span class="exp-name">Detections</span>
+        <span class="exp-desc">Every alert with its MITRE ATT&amp;CK technique.</span>
+      </span>
+      <span class="exp-chip">JSON &#8595;</span>
+    </a>
+
+    <div class="exp-head">Other tools <span>forensic and threat-intel platforms</span></div>
+    <a href="/export/timesketch/" class="exp-row">
+      <span class="exp-icon">&#128336;</span>
+      <span class="exp-text">
+        <span class="exp-name">Google Timesketch Timeline</span>
+        <span class="exp-desc">Load into Timesketch to search the timeline as a team.</span>
+      </span>
+      <span class="exp-chip">JSONL &#8595;</span>
+    </a>
+    <a href="/export/l2t/" class="exp-row">
+      <span class="exp-icon">&#128203;</span>
+      <span class="exp-text">
+        <span class="exp-name">Plaso L2T Super-Timeline</span>
+        <span class="exp-desc">The classic log2timeline layout, for Timeline Explorer.</span>
+      </span>
+      <span class="exp-chip">CSV &#8595;</span>
+    </a>
+    <a href="/export/stix/" class="exp-row">
+      <span class="exp-icon">&#127919;</span>
+      <span class="exp-text">
+        <span class="exp-name">OASIS STIX 2.1 Threat Intelligence Bundle</span>
+        <span class="exp-desc">Attacker IPs and techniques, for a threat-intel platform or SIEM.</span>
+      </span>
+      <span class="exp-chip">JSON &#8595;</span>
+    </a>
+    <a href="/export/navigator/" class="exp-row">
+      <span class="exp-icon">&#129517;</span>
+      <span class="exp-text">
+        <span class="exp-name">MITRE ATT&amp;CK Navigator Layer v4.5</span>
+        <span class="exp-desc">Highlights the attack techniques on MITRE's own ATT&amp;CK matrix.</span>
+      </span>
+      <span class="exp-chip">JSON &#8595;</span>
+    </a>
+
+    <div class="exp-note">
+      &#128274; The bundle is sealed: each file's SHA-256 is signed with Ed25519
+      {% if signing_key %}(key <code>{{ signing_key.fingerprint }}</code>){% endif %}.
+      Check it on the Evidence tab or with <code>python run.py verify-bundle &lt;zip&gt;</code>.
+      The seal proves the files were not changed; it is not a forensic certification.
     </div>
 
     <button class="btn btn-secondary modal-cancel" style="margin-top:16px;width:100%">Close</button>

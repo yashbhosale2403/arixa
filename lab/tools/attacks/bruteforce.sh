@@ -1,8 +1,8 @@
 #!/bin/sh
-# SSH password guessing that never gets in (T1110).
+# A flood of failed SSH logins against the bastion from one address (T1110). Never gets in.
 STEP_TOTAL=1; . /lab/attacks/lib.sh
 use_ip
-target=$(pick 1 bastion web01)
-step "Guessing SSH passwords on $target"
-guess "$target" root admin test oracle ubuntu deploy postgres git jenkins guest support pi ftp user
+step "Hammering bastion with wrong SSH passwords"
+guess bastion root admin deploy oracle postgres git jenkins
+say "locked out: no valid password found"
 done_attack "brute force finished"

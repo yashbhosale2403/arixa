@@ -60,6 +60,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (target === "timeline") {
         fetchTimelineEvents();
       }
+      if (target === "detections") {
+        loadSignatureHits();
+      }
     });
   });
 
@@ -70,6 +73,39 @@ document.addEventListener("DOMContentLoaded", () => {
   const sourceSelect = document.getElementById("filter-source");
   const sevPills = document.querySelectorAll(".sev-pill");
   const btnReset = document.getElementById("btn-reset-filters");
+  // Upload mode: exact UTC range, event type, HTTP status.  Live mode: time window, follow live.
+  // Both: MITRE tactic and detection rule.
+  const fromInput = document.getElementById("filter-from");
+  const toInput = document.getElementById("filter-to");
+  const etypeSelect = document.getElementById("filter-etype");
+  const httpSelect = document.getElementById("filter-http");
+  const tacticSelect = document.getElementById("filter-tactic");
+  const ruleSelect = document.getElementById("filter-rule");
+  const followBox = document.getElementById("filter-follow");
+  const winPills = document.querySelectorAll(".win-pill");
+  let windowMin = "";
+  let tacticTechniques = {};
+  try {
+    const tt = document.getElementById("tactic-techniques");
+    if (tt) tacticTechniques = JSON.parse(tt.textContent) || {};
+  } catch (_) { tacticTechniques = {}; }
+  const followOn = () => !!(followBox && followBox.checked);
+
+  // "2026-12-14T17:31" (datetime-local, read as UTC) -> "2026-12-14T17:31:00Z"
+  function utcParam(v, endOfMinute) {
+    if (!v) return "";
+    return v.length === 16 ? `${v}:${endOfMinute ? "59" : "00"}Z` : `${v}Z`;
+  }
+
+  // Tactic / rule filter for a detection row or card (they carry data-rule and data-mitre).
+  function detectionPasses(el) {
+    if (ruleSelect && ruleSelect.value && el.dataset.rule !== ruleSelect.value) return false;
+    if (tacticSelect && tacticSelect.value) {
+      const techs = tacticTechniques[tacticSelect.value] || [];
+      if (!techs.includes(el.dataset.mitre || "")) return false;
+    }
+    return true;
+  }
 
   let activeSeverities = [];
   let detectionFilter = null;          // {ids: [detection ids], label}: set from the ATT&CK views
@@ -116,6 +152,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // Search query check (from sidebar or detections search)
       if (match && q && !text.includes(q)) match = false;
       if (match && qDetections && !text.includes(qDetections)) match = false;
+      if (match && !detectionPasses(row)) match = false;
 
       row.style.display = match ? "" : "none";
       if (match) visibleCount++;
@@ -134,6 +171,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (match && selectedUser && !text.includes(selectedUser)) match = false;
       if (match && q && !text.includes(q)) match = false;
       if (match && qDetections && !text.includes(qDetections)) match = false;
+      if (match && !detectionPasses(card)) match = false;
 
       card.style.display = match ? "block" : "none";
     });
@@ -163,6 +201,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (match && selectedIp && !text.includes(selectedIp)) match = false;
       if (match && selectedUser && !text.includes(selectedUser)) match = false;
       if (match && q && !text.includes(q)) match = false;
+      if (match && !detectionPasses(row)) match = false;
 
       row.style.display = match ? "" : "none";
     });
@@ -192,6 +231,21 @@ document.addEventListener("DOMContentLoaded", () => {
   if (ipSelect) ipSelect.addEventListener("change", () => applyLiveFilters(true));
   if (userSelect) userSelect.addEventListener("change", () => applyLiveFilters(true));
   if (sourceSelect) sourceSelect.addEventListener("change", () => applyLiveFilters(true));
+  [fromInput, toInput, etypeSelect, httpSelect, tacticSelect, ruleSelect].forEach(el => {
+    if (el) el.addEventListener("change", () => applyLiveFilters(true));
+  });
+  function setWindow(min) {
+    windowMin = min || "";
+    winPills.forEach(p => p.classList.toggle("active", (p.dataset.min || "") === windowMin));
+  }
+  winPills.forEach(pill => pill.addEventListener("click", () => {
+    setWindow(pill.dataset.min);
+    applyLiveFilters(true);
+  }));
+  if (followBox) followBox.addEventListener("change", () => {
+    setFollowBox();
+    if (followOn() && window.timelinePager) window.timelinePager.jumpEnd().then(scrollToNewest);
+  });
 
   if (btnReset) {
     btnReset.addEventListener("click", () => {
@@ -211,6 +265,20 @@ document.addEventListener("DOMContentLoaded", () => {
       sourceSelect.value = "";
     } else if (type === "det") {
       detectionFilter = null;
+    } else if (type === "from" && fromInput) {
+      fromInput.value = "";
+    } else if (type === "to" && toInput) {
+      toInput.value = "";
+    } else if (type === "etype" && etypeSelect) {
+      etypeSelect.value = "";
+    } else if (type === "http" && httpSelect) {
+      httpSelect.value = "";
+    } else if (type === "tactic" && tacticSelect) {
+      tacticSelect.value = "";
+    } else if (type === "rule" && ruleSelect) {
+      ruleSelect.value = "";
+    } else if (type === "win") {
+      setWindow("");
     } else if (type === "sev") {
       if (val) {
         activeSeverities = activeSeverities.filter(s => s !== val);
@@ -231,6 +299,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (ipSelect) ipSelect.value = "";
     if (userSelect) userSelect.value = "";
     if (sourceSelect) sourceSelect.value = "";
+    [fromInput, toInput, etypeSelect, httpSelect, tacticSelect, ruleSelect].forEach(el => { if (el) el.value = ""; });
+    if (winPills.length) setWindow("");
     activeSeverities = [];
     sevPills.forEach(p => p.classList.remove("active"));
     applyLiveFilters(false);
@@ -245,6 +315,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sourceSelect && sourceSelect.value) params.set("source", sourceSelect.value);
     if (activeSeverities.length > 0) params.set("sev", activeSeverities.join(","));
     if (detectionFilter) params.set("det", detectionFilter.ids.join(","));
+    const extra = [
+      ["start", fromInput ? utcParam(fromInput.value, false) : "", "from", "\u23F1 From", v => v.replace("T", " ")],
+      ["end", toInput ? utcParam(toInput.value, true) : "", "to", "\u23F1 To", v => v.replace("T", " ")],
+      ["last", windowMin, "win", "\u23F1 Last", v => (v === "60" ? "1 hour" : `${v} min`)],
+      ["etype", etypeSelect ? etypeSelect.value : "", "etype", "\uD83D\uDCCB Type",
+        () => etypeSelect.options[etypeSelect.selectedIndex].text],
+      ["http", httpSelect ? httpSelect.value : "", "http", "\uD83C\uDF10 HTTP", v => v],
+      ["tactic", tacticSelect ? tacticSelect.value : "", "tactic", "\uD83C\uDFAF Tactic", v => v],
+      ["rule", ruleSelect ? ruleSelect.value : "", "rule", "\u2699 Rule", v => v],
+    ].filter(x => x[1]);
+    extra.forEach(([key, val]) => params.set(key, val));
 
     // Update filter chip count
     let filterCount = 0;
@@ -254,6 +335,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sourceSelect && sourceSelect.value) filterCount++;
     filterCount += activeSeverities.length;
     if (detectionFilter) filterCount++;
+    filterCount += extra.length;
 
     const filterChip = document.getElementById("chip-filters");
     if (filterChip) {
@@ -324,6 +406,15 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
 
+    extra.forEach(([, val, type, label, show]) => {
+      chips.push(`
+        <span class="filter-cut-chip">
+          <span>${label}:</span> <b>${escapeHtml(show(val))}</b>
+          <button type="button" class="chip-cut-btn" onclick="removeFilter('${type}')" title="Remove this filter">&times;</button>
+        </span>
+      `);
+    });
+
     if (banner && chipsContainer) {
       if (chips.length > 0) {
         banner.style.display = "flex";
@@ -340,6 +431,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const paramStr = params.toString();
     const same = paramStr === tl.params && tl.end > tl.start;
+    if (quiet && same && followOn()) {
+      // Follow live: always show the newest page, scrolled to the latest event.
+      return tlLoad({ limit: TL_PAGE, mode: "replace", quiet: true, anchor: "end" }).then(scrollToNewest);
+    }
     if (quiet && same) {
       // Live refresh: reload the same stretch of rows so the view does not jump; when the
       // newest event is in view, take one page more so the events that just arrived appear.
@@ -347,7 +442,36 @@ document.addEventListener("DOMContentLoaded", () => {
       return tlLoad({ offset: tl.start, limit: Math.min(TL_MAX_ROWS, keep), mode: "replace", quiet: true });
     }
     tl.params = paramStr;
+    if (followOn()) {
+      return tlLoad({ limit: TL_PAGE, mode: "replace", quiet, anchor: "end" }).then(scrollToNewest);
+    }
     return tlLoad({ offset: 0, limit: TL_PAGE, mode: "replace", quiet });
+  }
+
+  // Follow live: the log table becomes its own scroll box and only it moves to the newest event;
+  // the page (cards, graph) stays where it is.
+  function setFollowBox() {
+    const box = document.getElementById("timeline-scroll");
+    if (box) box.classList.toggle("tl-follow", followOn());
+  }
+  setFollowBox();
+  // Like a ticker: a big batch is skipped over quietly, only the last short stretch glides,
+  // and rows that just arrived fade in.
+  let followSeenId = 0;
+  function scrollToNewest() {
+    const box = document.getElementById("timeline-scroll");
+    if (!followOn() || !box) return;
+    const rows = box.querySelectorAll("tr.tl-row");
+    let top = 0;
+    rows.forEach(r => {
+      const id = +r.dataset.eid;
+      if (followSeenId && id > followSeenId) r.classList.add("tl-new");
+      if (id > top) top = id;
+    });
+    followSeenId = Math.max(followSeenId, top);
+    const max = box.scrollHeight - box.clientHeight, GLIDE = 220;
+    if (max - box.scrollTop > GLIDE) box.scrollTop = max - GLIDE;
+    box.scrollTo({ top: max, behavior: "smooth" });
   }
 
   // ---------------------------------------------------------------------------
@@ -364,7 +488,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const rowClass = `table-row-${(e.severity || "info").toLowerCase()}`;
     const sourceBasename = e.source_file ? e.source_file.split("/").pop() : "";
     return `
-            <tr class="${rowClass} tl-row" onclick="openEventDetail(${e.id})">
+            <tr class="${rowClass} tl-row" data-eid="${e.id}" onclick="openEventDetail(${e.id})">
               <td class="cell-id" style="text-align:center">#${e.id}</td>
               <td class="cell-time">
                 <div style="font-weight:700;font-family:Consolas,monospace;color:var(--text);font-size:0.80rem">${e.timestamp_utc || ""}</div>
@@ -413,7 +537,9 @@ document.addEventListener("DOMContentLoaded", () => {
     change();
     if (anchor && anchor.isConnected) {
       const moved = anchor.getBoundingClientRect().top - before;
-      if (moved) window.scrollBy(0, moved);
+      const fbox = document.getElementById("timeline-scroll");
+      if (moved && fbox && fbox.classList.contains("tl-follow")) fbox.scrollTop += moved;   // follow box scrolls itself
+      else if (moved) window.scrollBy(0, moved);
     }
   }
 
@@ -442,7 +568,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const tableBody = document.getElementById("timeline-table-body");
     const seq = ++tl.seq;
     tl.busy = true;
-    if (tableBody && mode === "replace" && !quiet) {
+    const boxShowsRows = followOn() && tableBody && tableBody.querySelector("tr.tl-row");
+    if (tableBody && mode === "replace" && !quiet && !boxShowsRows) {
       tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">Loading timeline events...</td></tr>';
     }
     const params = new URLSearchParams(tl.params);
@@ -459,6 +586,19 @@ document.addEventListener("DOMContentLoaded", () => {
         const events = data.events || [];
         const rowsHtml = events.map(tlRowHtml).join("");
 
+        // Follow live: keep the rows on screen exactly where they were while the table is swapped,
+        // then glide to the new ones (no jump back to the top and down again).
+        const fbox = document.getElementById("timeline-scroll");
+        const gliding = mode === "replace" && fbox && fbox.classList.contains("tl-follow") && !!tableBody.querySelector("tr.tl-row");
+        let pin = null;                                   // {id, top}: a row in view and where it sits
+        if (gliding) {
+          const boxTop = fbox.getBoundingClientRect().top;
+          for (const r of tableBody.querySelectorAll("tr.tl-row")) {
+            const top = r.getBoundingClientRect().top - boxTop;
+            if (top >= 0) { pin = { id: r.dataset.eid, top }; break; }
+          }
+        }
+
         if (mode === "replace") {
           tl.start = data.offset || 0;
           tl.end = tl.start + events.length;
@@ -467,7 +607,12 @@ document.addEventListener("DOMContentLoaded", () => {
           } else {
             tableBody.innerHTML = tlMoreHtml("up") + rowsHtml + tlMoreHtml("down");
           }
+          if (pin) {
+            const same = tableBody.querySelector(`tr.tl-row[data-eid="${pin.id}"]`);
+            if (same) fbox.scrollTop += (same.getBoundingClientRect().top - fbox.getBoundingClientRect().top) - pin.top;
+          }
           renderTimelineChart(data.buckets, quiet);
+          applyKpis(data.kpis);
         } else if (mode === "append") {
           tableBody.querySelectorAll("tr.tl-more").forEach(r => r.remove());
           tableBody.insertAdjacentHTML("beforeend", rowsHtml);
@@ -512,6 +657,41 @@ document.addEventListener("DOMContentLoaded", () => {
       });
   }
 
+  // The six summary cards follow the active filters. With no filter they show the server's
+  // own numbers again (kept in data-orig, which a live refresh renews with the fresh HTML).
+  let lastKpis = null;
+  function applyKpis(k) {
+    lastKpis = k;
+    const filtered = !!tl.params;
+    const tag = document.getElementById("kpis-filter-tag");
+    if (tag) tag.hidden = !filtered;
+    const set = (id, html) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (el.dataset.orig === undefined) el.dataset.orig = el.innerHTML;
+      el.innerHTML = filtered && k ? html : el.dataset.orig;
+    };
+    const n = v => Number(v || 0).toLocaleString();
+    // Event, alert, IP and user counts come from every timeline update (also unfiltered), so the
+    // cards keep pace with live logs; the evidence card is the custody count unless filtered.
+    const always = (id, html) => {
+      const el = document.getElementById(id);
+      if (el && k) { el.innerHTML = html; delete el.dataset.orig; }
+    };
+    if (k) {
+      always("kpi-events-val", n(k.events));
+      always("kpi-events-sub", `Across ${n(k.sources)} source${k.sources === 1 ? "" : "s"}${filtered ? " &middot; filtered" : ""}`);
+      always("kpi-det-val", n(k.detections));
+      always("kpi-crit-val", n(k.crit_high));
+      always("kpi-ips-val", n(k.ips));
+      always("kpi-users-val", n(k.users));
+    }
+    k = k || {};
+    set("kpi-evidence-val", n(k.sources));
+    set("kpi-evidence-sub", "Source files in this view");
+    document.querySelectorAll("section.kpis .kpi").forEach(c => c.classList.toggle("kpi-filtered", filtered));
+  }
+
   // Load buttons (also the fallback when IntersectionObserver is missing)
   document.addEventListener("click", ev => {
     const b = ev.target.closest(".tl-more-btn");
@@ -539,7 +719,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     canvas.style.display = "block";
 
-    const labels = buckets.map(b => b.time.replace("T", " ").replace(":00Z", "Z"));
+    // Two-line labels, "15 Dec" over "04:30", flat (no tilt). The year only when the case spans years.
+    const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const years = new Set(buckets.map(b => (b.time || "").slice(0, 4)));
+    const labels = buckets.map(b => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(b.time || "");
+      if (!m) return b.time;
+      const day = `${+m[3]} ${MONTHS[+m[2] - 1]}${years.size > 1 ? " " + m[1] : ""}`;
+      return [day, m[4]];
+    });
+    sizeChartScroll(buckets.length);
     const critical = buckets.map(b => b.CRITICAL || 0);
     const high = buckets.map(b => b.HIGH || 0);
     const warn = buckets.map(b => b.WARN || 0);
@@ -553,7 +742,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const ch = window.timelineChart;
       ch.data.labels = labels;
       [critical, high, warn, info].forEach((d, i) => { ch.data.datasets[i].data = d; });
+      const scroller = document.getElementById("tl-chart-scroll");
+      const atEnd = scroller && scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 8;
       ch.update("none");
+      if (atEnd) scroller.scrollLeft = scroller.scrollWidth;   // stay on the newest time when you were there
+      updateChartArrows();
       return;
     }
     if (window.timelineChart) {
@@ -575,18 +768,23 @@ document.addEventListener("DOMContentLoaded", () => {
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        animation: { duration: quiet ? 0 : 400 },
         plugins: {
-          legend: {
-            position: "top",
-            labels: { color: textColor, font: { family: "Inter", size: 11 } }
-          },
-          tooltip: { mode: "index", intersect: false }
+          legend: { display: false },                 // an HTML legend sits above, so it never scrolls away
+          tooltip: {
+            mode: "index", intersect: false,
+            callbacks: { title: items => {
+              if (!items.length) return "";
+              const l = items[0].chart.data.labels[items[0].dataIndex];
+              return (Array.isArray(l) ? l.join(", ") : l) + " UTC";
+            } }
+          }
         },
         scales: {
           x: {
             stacked: true,
-            grid: { color: gridColor },
-            ticks: { color: textColor, font: { family: "Consolas", size: 10 } }
+            grid: { display: false },
+            ticks: { color: textColor, font: { family: "Inter", size: 10 }, maxRotation: 0, minRotation: 0, autoSkip: true, autoSkipPadding: 10 }
           },
           y: {
             stacked: true,
@@ -596,7 +794,51 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
     });
+    // Live: open on the newest times. Uploaded case: open on the start of the incident.
+    const scroller = document.getElementById("tl-chart-scroll");
+    if (scroller) requestAnimationFrame(() => {
+      scroller.scrollLeft = document.getElementById("filter-follow") ? scroller.scrollWidth : 0;
+      updateChartArrows();
+    });
   }
+
+  // The chart gets at least 64 px per 10-minute bar; when that is wider than the card, the chart
+  // scrolls sideways (arrow buttons, arrow keys, trackpad) instead of squashing the labels.
+  const CHART_BAR_PX = 64;
+  function sizeChartScroll(n) {
+    const scroller = document.getElementById("tl-chart-scroll");
+    const inner = document.getElementById("tl-chart-inner");
+    if (!scroller || !inner) return;
+    const want = n * CHART_BAR_PX;                 // CSS min-width:100% fills the card when it is short
+    if (inner.style.width !== want + "px") inner.style.width = want + "px";
+  }
+  function updateChartArrows() {
+    const s = document.getElementById("tl-chart-scroll");
+    const l = document.getElementById("tl-chart-left"), r = document.getElementById("tl-chart-right");
+    if (!s || !l || !r) return;
+    const over = s.scrollWidth > s.clientWidth + 4;
+    l.hidden = !over || s.scrollLeft <= 2;
+    r.hidden = !over || s.scrollLeft + s.clientWidth >= s.scrollWidth - 2;
+  }
+  (function wireChartScroll() {
+    const s = document.getElementById("tl-chart-scroll");
+    if (!s) return;
+    const step = () => Math.max(160, s.clientWidth * 0.6);
+    const go = dir => s.scrollBy({ left: dir * step(), behavior: "smooth" });
+    document.getElementById("tl-chart-left").addEventListener("click", () => go(-1));
+    document.getElementById("tl-chart-right").addEventListener("click", () => go(1));
+    s.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); go(1); }
+      else if (e.key === "Home") { e.preventDefault(); s.scrollTo({ left: 0, behavior: "smooth" }); }
+      else if (e.key === "End") { e.preventDefault(); s.scrollTo({ left: s.scrollWidth, behavior: "smooth" }); }
+    });
+    s.addEventListener("scroll", updateChartArrows, { passive: true });
+    window.addEventListener("resize", () => {
+      if (window.timelineChart) sizeChartScroll(window.timelineChart.data.labels.length);
+      updateChartArrows();
+    });
+  })();
 
   function updateChartTheme(theme) {
     if (!window.timelineChart) return;
@@ -604,11 +846,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const gridColor = isLight ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.06)";
     const textColor = isLight ? "#475569" : "#94A3B8";
 
-    window.timelineChart.options.scales.x.grid.color = gridColor;
     window.timelineChart.options.scales.x.ticks.color = textColor;
     window.timelineChart.options.scales.y.grid.color = gridColor;
     window.timelineChart.options.scales.y.ticks.color = textColor;
-    window.timelineChart.options.plugins.legend.labels.color = textColor;
     window.timelineChart.update();
   }
 
@@ -1663,6 +1903,9 @@ document.addEventListener("DOMContentLoaded", () => {
         kpiSub.innerHTML = `<span style="color:#EF4444;font-weight:700">&#9888; ${tampered} TAMPERED</span>`;
       }
     }
+    // These are now the card's unfiltered values; with a filter on, put the filtered ones back.
+    [kpiVal, kpiSub].forEach(el => { if (el) delete el.dataset.orig; });
+    applyKpis(lastKpis);
 
     // 3. Update Evidence Integrity Status Banner
     const banner = document.getElementById("evidence-integrity-banner");
@@ -1670,7 +1913,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (empty) {
         banner.innerHTML = `
           <div class="note" style="padding:12px 16px;border-radius:8px">
-            No evidence files in this case yet. Add logs (or start the live lab) and every file is hashed and copied here as it arrives.
+            No evidence files in this case yet. Add logs (or connect a live server) and every file is hashed and copied here as it arrives.
           </div>
         `;
       } else if (data.all_ok) {
@@ -2022,7 +2265,8 @@ document.addEventListener("DOMContentLoaded", () => {
       btnConfirmReset.innerText = "Wiping...";
       fetch("/api/reset/", { method: "POST" })
         .then(r => r.json())
-        .then(() => window.location.reload());
+        // A wiped case starts over: back to the choice between uploading logs and going live.
+        .then(() => window.location.assign("/start/"));
     });
   }
 
@@ -2396,15 +2640,19 @@ document.addEventListener("DOMContentLoaded", () => {
           if (!fresh || !cur || serverHtml[sel] === fresh.innerHTML) return;
           serverHtml[sel] = fresh.innerHTML;
           cur.innerHTML = fresh.innerHTML;
+          if (sel === "section.kpis") { applyKpis(lastKpis); return; }   // numbers just change, no flash
           cur.classList.remove("live-flash");
           void cur.offsetWidth;                      // restart the highlight animation
           cur.classList.add("live-flash");
         });
-        ["filter-ip", "filter-user", "filter-source"].forEach(id =>
+        ["filter-ip", "filter-user", "filter-source", "filter-tactic", "filter-rule"].forEach(id =>
           syncSelect(document.getElementById(id), doc.getElementById(id)));
+        const freshTT = doc.getElementById("tactic-techniques");
+        if (freshTT) { try { tacticTechniques = JSON.parse(freshTT.textContent) || {}; } catch (_) {} }
         filterDetectionsLive();                      // keep the analyst's filters on the new rows
         filterOverviewLive();
         loadAttackOverview();
+        loadSignatureHits();
         checkAlerts();
         fetchTimelineEvents(!hard);
         return renderInteractiveAttackGraph(!hard);   // hard: rebuild the graph with a fresh layout
@@ -2625,6 +2873,143 @@ document.addEventListener("DOMContentLoaded", () => {
       });
   }
   loadAttackOverview();
+
+  // ---------------------------------------------------------------------------
+  // Signature hits (Detections tab): what the pattern rules R5 / R8 matched, and the exact text.
+  // ---------------------------------------------------------------------------
+  let lastSigJson = null;
+
+  function sigMark(text, span) {
+    if (!span) return escapeHtml(text);
+    const [a, b] = span;
+    return escapeHtml(text.slice(0, a)) + "<mark>" + escapeHtml(text.slice(a, b)) + "</mark>" + escapeHtml(text.slice(b));
+  }
+
+  function sigTime(t) { return escapeHtml(String(t || "").replace("T", " ").replace("Z", " UTC")); }
+
+  function sigWebDetail(r) {
+    const ex = r.examples.map(e => {
+      const ok = e.status >= 200 && e.status < 300;
+      return `<div class="sig-ex">
+        <div class="sig-meta">
+          <span>${sigTime(e.time)}</span>
+          <span>&#127760; ${escapeHtml(e.ip || "unknown IP")}</span>
+          <span class="sig-status ${ok ? "ok" : ""}" title="${ok ? "The server answered: the attack may have worked" : "The server refused or did not find it"}">${escapeHtml(String(e.status ?? "?"))}${ok ? " answered" : " failed"}</span>
+          <span>&#128196; ${escapeHtml(e.source_file)}</span>
+          ${e.ip ? `<button class="sig-link" data-sig-ip="${escapeHtml(e.ip)}">Show this IP in the timeline</button>` : ""}
+        </div>
+        <div class="sig-label">Matched in the ${e.encoded_from ? "decoded " : ""}${escapeHtml(e.where)}${e.method ? " (" + escapeHtml(e.method) + ")" : ""}</div>
+        <div class="sig-code">${sigMark(e.text, e.span)}</div>
+        ${e.encoded_from ? `<div class="sig-raw">As written in the log (before URL-decoding): <code>${escapeHtml(e.encoded_from)}</code></div>` : ""}
+      </div>`;
+    }).join("");
+    const more = r.total > r.examples.length ? `<div class="sig-what">Showing ${r.examples.length} of ${r.total}; answered requests first.</div>` : "";
+    return `<div class="sig-detail">
+      <div class="sig-what"><b>What this signature looks for:</b> ${escapeHtml(r.pattern)}.<br>
+        <b>MITRE ATT&amp;CK:</b> ${escapeHtml(r.mitre)} &middot; <b>Severity:</b> ${escapeHtml(r.severity)}
+        ${r.ips.length ? ` &middot; <b>From:</b> ${r.ips.map(escapeHtml).join(", ")}` : ""}</div>
+      ${ex}${more}</div>`;
+  }
+
+  function sigCmdDetail(r) {
+    const ex = r.examples.map(e => `<div class="sig-ex">
+        <div class="sig-meta">
+          <span>${sigTime(e.time)}</span>
+          <span>&#128100; ${escapeHtml(e.user || "?")}${e.host ? " on " + escapeHtml(e.host) : ""}</span>
+          <span>&#128196; ${escapeHtml(e.source_file)}</span>
+          ${e.user ? `<button class="sig-link" data-sig-user="${escapeHtml(e.user)}">Show this user in the timeline</button>` : ""}
+        </div>
+        <div class="sig-code">${sigMark(e.text, e.span)}</div>
+        <div class="sig-raw">Matched signature: <code>${escapeHtml(e.signature)}</code></div>
+      </div>`).join("");
+    const more = r.count > r.examples.length ? `<div class="sig-what">Showing ${r.examples.length} of ${r.count}.</div>` : "";
+    return `<div class="sig-detail">${ex}${more}</div>`;
+  }
+
+  function renderSignatureHits(data) {
+    const body = document.getElementById("sig-body");
+    const checked = document.getElementById("sig-checked");
+    if (!body) return;
+    if (checked) checked.textContent = `${data.checked.web} web + ${data.checked.commands} command patterns checked`;
+    const t = data.totals;
+    if (!t.web_hits && !t.command_hits) {
+      body.innerHTML = `<div class="sig-empty">No known attack patterns found. Every web request was checked against ${data.checked.web} web-attack patterns and every command against ${data.checked.commands} risky-command patterns.</div>`;
+      return;
+    }
+    const tiles = [
+      ["Web attack requests", t.web_hits, ""],
+      ["Answered by the server (2xx)", t.answered, t.answered ? "sig-danger" : ""],
+      ["Attacker IPs", t.ips, ""],
+      ["Risky commands and events", t.command_hits, t.command_hits ? "sig-danger" : ""],
+    ].map(([k, v, cls]) => `<div class="sig-tile"><div class="sig-tile-k">${k}</div><div class="sig-tile-v ${cls}">${v}</div></div>`).join("");
+
+    const max = Math.max(1, ...data.web.map(r => r.total));
+    const web = data.web.map((r, i) => {
+      if (!r.total) {
+        return `<div class="sig-row sig-zero" title="${escapeHtml(r.pattern)}"><span class="sig-name">${escapeHtml(r.title.replace(/ attempt$/, ""))}</span><span class="sig-none">none found</span><span class="sig-num">0</span><span></span></div>`;
+      }
+      const ok = r.answered ? `<div class="sig-ok-c" style="width:${r.answered / max * 100}%"></div>` : "";
+      const bad = r.failed ? `<div class="sig-fail-c" style="width:${r.failed / max * 100}%"></div>` : "";
+      return `<button class="sig-row" aria-expanded="false" data-sig="web-${i}" title="${r.answered} answered, ${r.failed} failed">
+          <span class="sig-name">${escapeHtml(r.title.replace(/ attempt$/, ""))}</span>
+          <span class="sig-bar">${ok}${bad}</span>
+          <span class="sig-num">${r.total}</span><span class="sig-caret">&#9654;</span></button>
+        <div class="sig-slot" id="sig-web-${i}" hidden>${sigWebDetail(r)}</div>`;
+    }).join("");
+
+    const cmds = data.commands.length ? data.commands.map((r, i) => `<button class="sig-row sig-cmd" aria-expanded="false" data-sig="cmd-${i}">
+          <span class="sev sev-${r.severity.toLowerCase()}">${escapeHtml(r.severity)}</span>
+          <span class="mitre">${escapeHtml(r.mitre)}</span>
+          <span class="sig-name">${escapeHtml(r.title)}<span class="sig-who">${escapeHtml([r.users.join(", "), r.hosts.join(", ")].filter(Boolean).join(" on "))}</span></span>
+          <span class="sig-num">${r.count}</span><span class="sig-caret">&#9654;</span></button>
+        <div class="sig-slot" id="sig-cmd-${i}" hidden>${sigCmdDetail(r)}</div>`).join("")
+      : `<div class="sig-empty">No risky commands or Windows events found.</div>`;
+
+    body.innerHTML = `<div class="sig-tiles">${tiles}</div>
+      <div class="sig-head"><div class="sig-head-t">Web attacks <span>rule R5, from web server logs</span></div>
+        <div class="sig-legend"><span><i class="sig-ok-c"></i>Answered (2xx), may have worked</span><span><i class="sig-fail-c"></i>Failed (4xx / 5xx)</span></div></div>
+      ${web}
+      <div class="sig-head"><div class="sig-head-t">Risky commands and events <span>rule R8, from sudo, Windows processes and Security events</span></div></div>
+      ${cmds}`;
+  }
+
+  function loadSignatureHits() {
+    if (!document.getElementById("sig-panel")) return Promise.resolve();
+    return fetch("/api/signature-hits/")
+      .then(r => r.json())
+      .then(data => {
+        const json = JSON.stringify(data);
+        if (json === lastSigJson) return;            // live refresh with nothing new
+        const open = [...document.querySelectorAll('#sig-body .sig-row[aria-expanded="true"]')].map(b => b.dataset.sig);
+        lastSigJson = json;
+        renderSignatureHits(data);
+        open.forEach(key => {                         // keep what the analyst had opened
+          const b = document.querySelector(`#sig-body .sig-row[data-sig="${key}"]`);
+          if (b) b.click();
+        });
+      })
+      .catch(err => {
+        console.error("Signature hits:", err);
+        const body = document.getElementById("sig-body");
+        if (body && !lastSigJson) body.innerHTML = '<div class="sig-empty">Could not load the signature hits.</div>';
+      });
+  }
+
+  const sigBody = document.getElementById("sig-body");
+  if (sigBody) {
+    sigBody.addEventListener("click", ev => {
+      const ipBtn = ev.target.closest("[data-sig-ip]"), userBtn = ev.target.closest("[data-sig-user]");
+      if (ipBtn) return window.pivotFilter("ip", ipBtn.dataset.sigIp);
+      if (userBtn) return window.pivotFilter("user", userBtn.dataset.sigUser);
+      const row = ev.target.closest("button.sig-row");
+      if (!row) return;
+      const slot = document.getElementById("sig-" + row.dataset.sig);
+      const open = row.getAttribute("aria-expanded") !== "true";
+      row.setAttribute("aria-expanded", String(open));
+      if (slot) slot.hidden = !open;
+    });
+  }
+  loadSignatureHits();
 
   // ---------------------------------------------------------------------------
   // Live alerts: a browser notification when a new serious detection appears (the server

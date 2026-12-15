@@ -54,3 +54,11 @@
 .start-lab-link { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border);
   font-size: 0.86rem; font-weight: 600; color: var(--accent); text-decoration: none; }
 .start-lab-link:hover { text-decoration: underline; }
+
+/* Recent lists: one-line names, 3 shown, "Show more" for the rest */
+.recent .r-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r-toggle { display: block; margin: 8px auto 0; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px;
+  background: none; color: var(--muted); font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+.r-toggle:hover { color: #3B82F6; border-color: #3B82F6; }
+.recent li[hidden] { display: none; }
+.recent[data-recent] { max-height: 340px; overflow-y: auto; scrollbar-width: thin; }

@@ -11,7 +11,7 @@ pause() {
         'BEGIN { if (s + 0 <= 0) s = 1; printf "%.3f", b / s }')"
 }
 admin_round() {
-    for h in web01 bastion db01; do
+    for h in web01 bastion db01 app01 dc01 files01 ws01; do
         sshpass -p "$PW" ssh $SSHOPT admin@$h 'sudo /usr/bin/uptime > /dev/null' 2>/dev/null
     done
 }

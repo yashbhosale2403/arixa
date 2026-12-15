@@ -40,6 +40,35 @@ services:
     networks:
       inside: { ipv4_address: 10.20.0.12 }
 
+  # ---- Internal corporate network (reachable only after pivoting through bastion) ----
+  app01:                                  # internal application server, talks to db01
+    <<: *server
+    hostname: app01
+    environment: { <<: *agent-env, ROLE: web, LAB_HOST: app01, TZ: Europe/London }
+    networks:
+      inside: { ipv4_address: 10.20.0.13 }
+
+  dc01:                                   # the "domain controller": holds the privileged accounts
+    <<: *server
+    hostname: dc01
+    environment: { <<: *agent-env, ROLE: ssh, LAB_HOST: dc01, TZ: Europe/London }
+    networks:
+      inside: { ipv4_address: 10.20.0.14 }
+
+  files01:                                # internal file server, the exfil target
+    <<: *server
+    hostname: files01
+    environment: { <<: *agent-env, ROLE: ssh, LAB_HOST: files01, TZ: Europe/Berlin }
+    networks:
+      inside: { ipv4_address: 10.20.0.15 }
+
+  ws01:                                   # an employee workstation on the corporate LAN
+    <<: *server
+    hostname: ws01
+    environment: { <<: *agent-env, ROLE: ssh, LAB_HOST: ws01, TZ: Europe/London }
+    networks:
+      inside: { ipv4_address: 10.20.0.21 }
+
   attacker:
     build: { context: ., dockerfile: tools/Dockerfile }
     image: arixa-lab-tools
@@ -54,7 +83,7 @@ services:
   normal-traffic:
     build: { context: ., dockerfile: tools/Dockerfile }
     image: arixa-lab-tools
-    depends_on: [attacker, web01, bastion, db01]
+    depends_on: [attacker, web01, bastion, db01, app01, dc01, files01, ws01]
     hostname: office
     command: ["/lab/normal.sh"]
     restart: unless-stopped

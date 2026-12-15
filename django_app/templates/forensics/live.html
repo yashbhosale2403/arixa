@@ -33,12 +33,28 @@
     <div class="live-card-head">
       <div>
         <h2>Lab</h2>
-        <p class="live-note">Three servers in three time zones (web01 London, bastion Kolkata, db01 New York with a clock 3 minutes slow),
-          an attacker, and an office host making normal traffic. All on private Docker networks on this computer.</p>
+        <p class="live-note">A small corporate network across several time zones: a DMZ web server (web01, London) and jump host
+          (bastion, Kolkata), and an internal LAN with an app server (app01), domain controller (dc01), database (db01, New York,
+          clock 3 minutes slow), file server (files01, Berlin) and a workstation (ws01) &mdash; plus an attacker and an office host
+          making normal traffic. The internal servers are reachable only by pivoting through the bastion. All on private Docker
+          networks on this computer.</p>
       </div>
       <div class="live-buttons" id="lab-buttons">
-        <button class="btn btn-primary" data-lab="start">&#9654; Start lab</button>
-        <button class="btn btn-secondary" data-lab="stop">&#9632; Stop</button>
+        <span class="lab-light" id="lab-light" data-state="unknown" role="status" aria-live="polite">
+          <i aria-hidden="true"></i><span id="lab-light-text">Checking lab…</span>
+        </span>
+        <details class="lab-legend">
+          <summary aria-label="What the status light means" title="What the status light means">?</summary>
+          <ul>
+            <li><i class="on"></i><b>Running</b> all containers up</li>
+            <li><i class="busy"></i><b>Starting / stopping</b> in progress</li>
+            <li><i class="busy"></i><b>Partly up</b> some containers down</li>
+            <li><i class="off"></i><b>Stopped</b> nothing running</li>
+            <li><i class="error"></i><b>Docker not found</b> start Docker Desktop</li>
+          </ul>
+        </details>
+        <button class="btn btn-primary" data-lab="start" id="lab-start-btn">&#9654; Start lab</button>
+        <button class="btn btn-secondary" data-lab="stop" id="lab-stop-btn">&#9632; Stop</button>
         <button class="btn btn-secondary" data-lab="reset" title="Stop the lab and clear the timeline. Evidence copies and the custody log are kept.">&#8635; Reset</button>
       </div>
     </div>
@@ -62,8 +78,19 @@
       <div class="attack-menu-head">
         <h3>Run an attack</h3>
         <label class="attack-level">Intensity
-          <select id="attack-level" aria-label="Attack intensity"></select>
+          <select id="attack-level" aria-label="Attack intensity" aria-describedby="attack-level-help"></select>
         </label>
+      </div>
+      <div class="level-help" id="attack-level-help">
+        <div class="level-row" data-level="low"><b>Low</b> &mdash; a quiet, careful attacker: about 3&ndash;4 wrong passwords per target and
+          about 10 probed paths. That is <em>under</em> ARIXA's alert thresholds (5 failed logins or 10 not-found pages in 5 minutes), so
+          brute-force and scan rules may stay silent. Use it to show what slips under the radar.</div>
+        <div class="level-row" data-level="normal"><b>Normal</b> &mdash; a typical attack: 7&ndash;12 wrong passwords, about 18 probed paths and
+          10 sprayed accounts. Clearly over the thresholds, so the matching rule fires.</div>
+        <div class="level-row" data-level="high"><b>High</b> &mdash; a loud, noisy attacker: 18&ndash;26 wrong passwords, about 28 probed paths
+          and 16 sprayed accounts. Many more lines and a bigger spike on the timeline.</div>
+        <p class="level-foot">Intensity changes only how much noise the attack makes. Every level uses the lab's own containers, a fresh
+          source address and its own random usernames, passwords and paths.</p>
       </div>
       <p class="live-note">Each attack targets only the lab's own containers and runs a little differently every time.
         Click one, watch it land on the timeline, and see which rule ARIXA fires.</p>

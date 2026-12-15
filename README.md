@@ -59,7 +59,7 @@ correctly, proves the evidence was never changed, and points straight at the att
 | **Detections** | 9 transparent rules mapped to **MITRE ATT&CK**, each citing its exact event IDs |
 | **Visualisation** | Kill-chain strip, attacker → host → user **attack graph**, brush-to-zoom activity chart |
 | **Dashboard** | Filters (text, severity, IP, user, source, time), click-to-pivot event details, drag-and-drop upload, dark/light mode |
-| **Reporting** | Incident report (Markdown + PDF), case bundle ZIP, CSV and JSON exports |
+| **Reporting** | NIST SP 800-61r3 Incident Report (PDF, HTML, Markdown), RFC 4180 Timeline Events (CSV), Plaso L2T Super-Timeline (CSV), Google Timesketch Timeline (JSONL), OASIS STIX 2.1 Threat Intelligence Bundle (JSON), MITRE ATT&CK Navigator Layer v4.5 (JSON), sealed case bundle (ZIP) |
 | **AI copilot (optional)** | Gemini incident narrative, natural-language search, parser suggestions; PII redaction, prompts logged in custody, cited IDs validated |
 | **Validation** | Built-in scorecard plus tests on real public log datasets |
 
@@ -246,7 +246,7 @@ tests/              pytest tests
 | `evidence/` | Read-only evidence copies, `manifest.json`, `chain_of_custody.log` |
 | `output/timeline.db` | SQLite timeline |
 | `output/parsing_gaps.jsonl` | Lines that could not be parsed |
-| `output/incident_report.md / .pdf` | The incident report |
+| `output/incident_report.md / .pdf` | The NIST SP 800-61r3 incident report |
 
 ---
 

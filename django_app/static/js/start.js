@@ -1,6 +1,16 @@
 /* ARIXA start page: upload log files, analyse them, then open the case dashboard. */
 (function () {
   "use strict";
+  // Recent lists show 3 rows; the button below each opens or closes the rest.
+  document.querySelectorAll("[data-recent-toggle]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const list = b.previousElementSibling;
+      const open = b.getAttribute("aria-expanded") === "true";
+      list.querySelectorAll(".r-more").forEach((li) => { li.hidden = open; });
+      b.setAttribute("aria-expanded", String(!open));
+      b.textContent = open ? `Show ${b.dataset.more} more` : "Show less";
+    });
+  });
   const form = document.getElementById("start-upload");
   const input = document.getElementById("start-files");
   const drop = document.getElementById("drop");

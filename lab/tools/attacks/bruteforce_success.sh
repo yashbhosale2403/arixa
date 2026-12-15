@@ -1,10 +1,10 @@
 #!/bin/sh
-# SSH password guessing that ends with the right password (T1110 then T1078).
+# Guess passwords on the bastion, then log in with the one that works and look around (T1110 -> T1078).
 STEP_TOTAL=2; . /lab/attacks/lib.sh
 use_ip
-target=$(pick 1 bastion web01)
-step "Guessing SSH passwords on $target"
-guess "$target" root admin deploy test ubuntu oracle git
-step "Trying the leaked password for $CREDS_USER"
-break_in "$target" 'echo "logged in to $(hostname) as $(whoami)"'
+step "Guessing passwords for 'deploy' on bastion"
+guess bastion deploy
+step "Logging in with the stolen password and looking around"
+break_in bastion "id; sudo -n -l"
+say "foothold established on bastion as $CREDS_USER"
 done_attack "break-in finished"

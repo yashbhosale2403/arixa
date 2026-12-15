@@ -3,7 +3,7 @@ import json
 import os
 import re
 import stat
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
@@ -121,6 +121,73 @@ def _clock_findings(conn) -> list:
         return []
 
 
+# ---------------------------------------------------------------------------
+# Extra timeline filters: event type, HTTP status class, ATT&CK tactic, detection rule, time window
+# ---------------------------------------------------------------------------
+EVENT_TYPES = [
+    ("login_failed", "Login failed"),
+    ("login_ok", "Login succeeded"),
+    ("sudo", "Sudo / admin command"),
+    ("session", "Session opened / closed"),
+    ("web", "Web request"),
+    ("web_attack", "Web attack pattern"),
+    ("process", "Windows process start"),
+    ("account", "Account / audit change"),
+    ("system", "System / other"),
+]
+HTTP_CLASSES = ["2xx", "3xx", "4xx", "5xx"]
+_HTTP_RE = re.compile(r"^HTTP (\d)\d\d ")
+
+
+def event_type(summary: str) -> str:
+    """Sort an event into one of EVENT_TYPES from the summary line the parser wrote."""
+    s = summary or ""
+    if s.startswith(("SSH login failed", "SSH attempt with unknown user", "Windows logon failed")):
+        return "login_failed"
+    if s.startswith(("SSH login succeeded", "Windows logon succeeded")):
+        return "login_ok"
+    if s.startswith(("Privileged command (sudo)", "Special (admin) privileges")):
+        return "sudo"
+    if s.startswith(("Session opened", "Session closed", "SSH session ended", "Windows logoff", "Windows logon for")):
+        return "session"
+    if s.startswith("HTTP "):
+        return "web_attack" if "[looks like" in s else "web"
+    if s.startswith("Process started"):
+        return "process"
+    if s.startswith(("Windows account", "Security audit log cleared")):
+        return "account"
+    return "system"
+
+
+def http_class(summary: str) -> str:
+    m = _HTTP_RE.match(summary or "")
+    return f"{m.group(1)}xx" if m else ""
+
+
+def _filter_options(detections):
+    """The ATT&CK tactics and detection rules this case actually has, for the sidebar selects."""
+    tactics = [name for _tid, name, _m in attack_map.TACTICS
+               if any(name in attack_map.TECHNIQUE_TACTICS.get(d.get("mitre"), []) for d in detections)]
+    rules = {}
+    for d in detections:
+        rules.setdefault(d["rule"], d.get("title") or d["rule"])
+    return tactics, sorted(rules.items())
+
+
+RECENT_MAX = 20     # the start page shows 3 of each list and "Show more" for the rest
+_HASH_PREFIX = re.compile(r"^(?:[0-9a-f]{12}_)?(?:evidence__[0-9a-f]{12}_)?")
+
+
+def _short_label(label):
+    """A readable name for an evidence file: 'evidence/<hash>_evidence__<hash>_live__web01__access.log'
+    becomes 'web01 / access.log'. The full name stays in the tooltip."""
+    name = label.rsplit("/", 1)[-1]
+    name = _HASH_PREFIX.sub("", name)
+    if name.startswith("live__"):
+        name = name[len("live__"):]
+    return name.replace("__", " / ") or label
+
+
 def _get_case_context(conn, request=None):
     stats = database.stats(conn)
     detections = database.get_detections(conn)
@@ -131,6 +198,7 @@ def _get_case_context(conn, request=None):
     all_ips = database.distinct_values(conn, "source_ip")
     all_users = database.distinct_values(conn, "username")
     all_sources = database.distinct_values(conn, "source_file")
+    filter_tactics, filter_rules = _filter_options(detections)
 
     selected_tz = "UTC"
     if request and hasattr(request, "session"):
@@ -218,6 +286,12 @@ def _get_case_context(conn, request=None):
         "all_ips": all_ips,
         "all_users": all_users,
         "all_sources": all_sources,
+        "filter_tactics": filter_tactics,
+        "filter_rules": filter_rules,
+        "event_types": EVENT_TYPES,
+        "http_classes": HTTP_CLASSES,
+        "tactic_techniques": {name: sorted(t for t, ts in attack_map.TECHNIQUE_TACTICS.items() if name in ts)
+                              for name in filter_tactics},
         "timezones": TIMEZONES,
         "ai_enabled": ai_enabled,
         "ai_msg": ai_msg,
@@ -393,8 +467,15 @@ def index(request):
     conn.close()
     # "Go live" opens the dashboard even before the first log line arrives; it fills in by itself.
     live_view = request.GET.get("live") == "1"
+    if not context["has_data"] and not live_view:
+        # An empty case (fresh start, or just wiped) begins at the choice: upload logs or go live.
+        return redirect("/start/")
     context["show_dashboard"] = context["has_data"] or live_view
     context["waiting_live"] = live_view and not context["has_data"]
+    # A live case gets its evidence from connected servers, so the sidebar drops the file upload
+    # and the sample loaders. Told from the case itself, not just the URL: the page reloads to a
+    # plain "/" once the first live lines arrive.
+    context["live_mode"] = live_view or any(s.get("live") for s in pipeline.load_source_settings().values())
     return render(request, "forensics/index.html", context)
 
 
@@ -432,10 +513,11 @@ def start(request):
         row = uploads.setdefault(label, {"label": label, "size": 0, "when": ""})
         row["size"] += m.get("size_bytes") or 0
         row["when"] = max(row["when"], m.get("ingested_utc") or "")
-    recent_uploads = sorted(uploads.values(), key=lambda r: r["when"], reverse=True)[:6]
+    recent_uploads = sorted(uploads.values(), key=lambda r: r["when"], reverse=True)[:RECENT_MAX]
     nice = lambda t: (t or "-").replace("T", " ").rstrip("Z")[:16]
     for r in recent_uploads:
         r["when"] = nice(r["when"]) + " UTC"
+        r["short"] = _short_label(r["label"])
 
     # Live sources that have sent lines, most recently heard first.
     recent_live = []
@@ -453,7 +535,7 @@ def start(request):
         "evidence_files": len(checks),
         "evidence_ok": bool(checks) and all(c["status"] == "OK" for c in checks),
         "recent_uploads": recent_uploads,
-        "recent_live": recent_live[:6],
+        "recent_live": recent_live[:RECENT_MAX],
         "streaming_now": sum(1 for r in recent_live if r["streaming"]),
         "timezones": TIMEZONES,
         "selected_tz": request.session.get("selected_tz") or "UTC",
@@ -714,9 +796,23 @@ def api_events(request):
     all_events = database.all_events(conn)
     # det: only the events of these detections (a technique or attack step clicked on the Overview)
     det_ids = {int(x) for x in request.GET.get("det", "").split(",") if x.strip().isdigit()}
-    id_filter = {i for d in database.get_detections(conn) if d["id"] in det_ids
-                 for i in d["event_ids"]} if det_ids else set()
+    detections = database.get_detections(conn)
     conn.close()
+    # Each of det / tactic / rule narrows to the events behind the matching detections.
+    id_sets = []
+    if det_ids:
+        id_sets.append({i for d in detections if d["id"] in det_ids for i in d["event_ids"]})
+    tactic_filter = request.GET.get("tactic", "").strip()
+    if tactic_filter:
+        id_sets.append({i for d in detections
+                        if tactic_filter in attack_map.TECHNIQUE_TACTICS.get(d.get("mitre"), [])
+                        for i in d["event_ids"]})
+    rule_filter = request.GET.get("rule", "").strip()
+    if rule_filter:
+        id_sets.append({i for d in detections if d["rule"] == rule_filter for i in d["event_ids"]})
+    id_filter = set.intersection(*id_sets) if id_sets else None
+    etype_filter = request.GET.get("etype", "").strip()
+    http_filter = request.GET.get("http", "").strip()
 
     q = request.GET.get("q", "").strip().lower()
     sev_filter = request.GET.getlist("severity") or [s.strip() for s in request.GET.get("sev", "").split(",") if s.strip()]
@@ -725,6 +821,11 @@ def api_events(request):
     source_filter = request.GET.get("source", "").strip()
     start_time = request.GET.get("start", "").strip()
     end_time = request.GET.get("end", "").strip()
+    # last: only the last N minutes (live mode), counted back from now in UTC
+    last_min = _int_param(request, "last", 0, 0, 7 * 24 * 60)
+    if last_min:
+        since = (datetime.now(timezone.utc) - timedelta(minutes=last_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        start_time = max(start_time, since)
 
     filtered = []
     sev_counts = {"CRITICAL": 0, "HIGH": 0, "WARN": 0, "INFO": 0}
@@ -740,7 +841,11 @@ def api_events(request):
 
         if sev_filter and sev not in sev_filter:
             continue
-        if det_ids and e.get("id") not in id_filter:
+        if id_filter is not None and e.get("id") not in id_filter:
+            continue
+        if etype_filter and event_type(e.get("event_summary")) != etype_filter:
+            continue
+        if http_filter and http_class(e.get("event_summary")) != http_filter:
             continue
         if ip_filter and e.get("source_ip") != ip_filter:
             continue
@@ -784,6 +889,18 @@ def api_events(request):
         {"time": k, **v} for k, v in sorted(buckets.items(), key=lambda x: x[0])
     ]
 
+    # The summary cards for the filtered set: a detection counts when any of its events is in it.
+    shown_ids = {e.get("id") for e in filtered}
+    shown_dets = [d for d in detections if shown_ids.intersection(d["event_ids"])]
+    kpis = {
+        "events": len(filtered),
+        "sources": len({e.get("source_file") for e in filtered if e.get("source_file")}),
+        "detections": len(shown_dets),
+        "crit_high": sum(1 for d in shown_dets if d.get("severity") in ("CRITICAL", "HIGH")),
+        "ips": len({e.get("source_ip") for e in filtered if e.get("source_ip")}),
+        "users": len({e.get("username") for e in filtered if e.get("username")}),
+    }
+
     offset, page = 0, filtered
     if "limit" in request.GET:
         limit = _int_param(request, "limit", 200, 1, TIMELINE_PAGE_MAX)
@@ -803,6 +920,7 @@ def api_events(request):
         "events": page,
         "buckets": sorted_buckets,
         "severities": sev_counts,
+        "kpis": kpis,
     })
 
 
@@ -873,6 +991,17 @@ def api_attack_overview(request):
         return JsonResponse({"matrix": attack_map.attack_matrix(detections),
                              "path": attack_map.attack_path(conn, detections),
                              "detections": len(detections)})
+    finally:
+        conn.close()
+
+
+@analyst_required
+def api_signature_hits(request):
+    """What the signature rules (R5 web patterns, R8 risky commands) matched, with the matched text."""
+    from src import signatures
+    conn = database.connect()
+    try:
+        return JsonResponse(signatures.signature_hits(conn))
     finally:
         conn.close()
 
@@ -1422,12 +1551,12 @@ def export_report(request, fmt):
         return response
 
     elif fmt in exports.FILES:
-        # Timesketch JSONL, plaso l2t_csv and the STIX 2.1 IOC bundle (src/exports.py)
+        # Timesketch JSONL, plaso l2t_csv, STIX 2.1 bundle and ATT&CK Navigator layer (src/exports.py)
         name = exports.FILES[fmt]
         data = exports.build_all(conn)[name]
         conn.close()
         kind = {"timesketch": "application/x-ndjson", "l2t": "text/csv; charset=utf-8",
-                "stix": "application/json"}[fmt]
+                "stix": "application/json", "navigator": "application/json"}[fmt]
         stem, ext = name.rsplit(".", 1)
         response = HttpResponse(data, content_type=kind)
         response["Content-Disposition"] = f'attachment; filename="{stem}_{stamp}.{ext}"'
@@ -1637,6 +1766,7 @@ def api_verify_bundle(request):
 # Live streaming and the local Docker lab
 # ---------------------------------------------------------------------------
 MAX_LIVE_EVENTS = 400
+MAX_LIVE_TAIL = 3000
 
 
 @csrf_exempt
@@ -1719,15 +1849,22 @@ def api_live_updates(request):
         since = int(request.GET.get("since", "0"))
     except ValueError:
         since = 0
+    # tail=N: the first load of the page takes only the newest N events, not the whole case
+    tail = _int_param(request, "tail", 0, 0, MAX_LIVE_TAIL)
     settings = pipeline.load_source_settings()
     live_sources = {k for k, v in settings.items() if v.get("live")}
     conn = database.connect()
     try:
+        # Counted BEFORE the rows are read: a line landing in between is then fetched but not counted,
+        # so the total can only run short when rows were really removed (a reset or re-parse) and the
+        # page never mistakes ordinary new lines for that.
         total = conn.execute("SELECT COUNT(*) FROM timeline_events").fetchone()[0]
-        rows = conn.execute(
-            "SELECT id, timestamp_utc, source_file, log_format, source_ip, username, severity, "
-            "event_summary, raw_log FROM timeline_events WHERE id > ? ORDER BY id LIMIT ?",
-            (since, MAX_LIVE_EVENTS)).fetchall()
+        cols = ("SELECT id, timestamp_utc, source_file, log_format, source_ip, username, severity, "
+                "event_summary, raw_log FROM timeline_events ")
+        if tail:
+            rows = conn.execute(cols + "ORDER BY id DESC LIMIT ?", (tail,)).fetchall()[::-1]
+        else:
+            rows = conn.execute(cols + "WHERE id > ? ORDER BY id LIMIT ?", (since, MAX_LIVE_EVENTS)).fetchall()
         flagged = database.flagged_event_ids(conn)
         detections = database.get_detections(conn)
         clock = [f for f in _clock_findings(conn) if f["source"] in live_sources]

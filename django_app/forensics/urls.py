@@ -12,6 +12,7 @@ urlpatterns = [
     path('api/attack-graph/', views.api_attack_graph, name='api_attack_graph'),
     path('api/attack-graph-data/', views.api_attack_graph_data, name='api_attack_graph_data'),
     path('api/attack-overview/', views.api_attack_overview, name='api_attack_overview'),
+    path('api/signature-hits/', views.api_signature_hits, name='api_signature_hits'),
     path('api/alerts/', views.api_alerts, name='api_alerts'),
     path('api/alerts/test/', views.api_alerts_test, name='api_alerts_test'),
     path('api/attack-graph-element/', views.api_attack_graph_element, name='api_attack_graph_element'),

@@ -258,10 +258,23 @@ class GoLiveTests(TestCase):
         self.assertIn('id="live-waiting"', page)
         self.assertNotIn('class="hero-page-wrapper"', page)
 
-    def test_plain_dashboard_on_an_empty_case_still_offers_upload(self):
-        page = self.client.get("/").content.decode()
-        self.assertIn('class="hero-page-wrapper"', page)
-        self.assertNotIn('id="tab-overview"', page)
+    def test_live_dashboard_has_no_upload_or_sample_loaders(self):
+        page = self.client.get("/?live=1").content.decode()
+        self.assertNotIn('id="upload-form"', page)
+        self.assertNotIn("loadScenario(", page)
+        self.assertIn("Live case", page)
+
+    def test_live_sidebar_has_window_follow_tactic_and_rule(self):
+        page = self.client.get("/?live=1").content.decode()
+        for el in ('class="pill-item win-pill"', 'id="filter-follow"', 'id="filter-tactic"', 'id="filter-rule"'):
+            self.assertIn(el, page)
+        for el in ('id="filter-from"', 'id="filter-etype"', 'id="filter-http"'):
+            self.assertNotIn(el, page)
+
+    def test_plain_dashboard_on_an_empty_case_goes_to_the_start_page(self):
+        res = self.client.get("/")
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(res["Location"], "/start/")
 
     def test_start_page_go_live_link(self):
         self.assertIn('href="/?live=1"', self.client.get("/start/").content.decode())
@@ -311,6 +324,64 @@ class TimelinePagingTests(TestCase):
             ids += [e["id"] for e in page["events"]]
             offset += len(page["events"])
         self.assertEqual(ids, everything)
+
+    def test_signature_hits_api_shows_the_matched_command(self):
+        data = self.client.get("/api/signature-hits/").json()
+        self.assertEqual(len(data["web"]), data["checked"]["web"])
+        shadow = next(r for r in data["commands"] if r["mitre"] == "T1003.008")
+        ex = shadow["examples"][0]
+        self.assertEqual(ex["text"][ex["span"][0]:ex["span"][1]], "/etc/shadow")
+
+    def test_signature_hits_api_needs_a_login(self):
+        self.assertNotEqual(Client().get("/api/signature-hits/").status_code, 200)
+
+    # --- extra filters: event type, HTTP status, tactic, rule, time range / window -------------
+    def test_event_type_filter(self):
+        failed = self.get("etype=login_failed")["events"]
+        self.assertTrue(failed)
+        self.assertTrue(all(e["event_summary"].startswith(("SSH login failed", "SSH attempt with unknown user"))
+                            for e in failed))
+
+    def test_http_filter_on_ssh_only_case_is_empty(self):
+        self.assertEqual(self.get("http=4xx")["count"], 0)
+
+    def test_tactic_and_rule_filters_return_the_detection_events(self):
+        from src import database
+        conn = database.connect()
+        dets = database.get_detections(conn)
+        conn.close()
+        rule = dets[0]["rule"]
+        want = {i for d in dets if d["rule"] == rule for i in d["event_ids"]}
+        got = {e["id"] for e in self.get(f"rule={rule}")["events"]}
+        self.assertEqual(got, want)
+        cred = {e["id"] for e in self.get("tactic=Credential Access")["events"]}
+        self.assertTrue(cred)
+        self.assertEqual(self.get("tactic=Impact")["count"], 0)
+
+    def test_time_range_and_last_minutes(self):
+        everything = self.get()["events"]
+        mid = everything[len(everything) // 2]["timestamp_utc"]
+        later = self.get(f"start={mid}")["events"]
+        self.assertTrue(later and all(e["timestamp_utc"] >= mid for e in later))
+        self.assertTrue(all(e["timestamp_utc"] <= mid for e in self.get(f"end={mid}")["events"]))
+        self.assertEqual(self.get("last=5")["count"], 0)            # sample logs are old
+
+    def test_summary_cards_follow_the_filters(self):
+        whole = self.get()["kpis"]
+        failed = self.get("etype=login_failed")
+        k = failed["kpis"]
+        self.assertEqual(k["events"], failed["count"])
+        self.assertLess(k["events"], whole["events"])
+        self.assertEqual(k["ips"], len({e["source_ip"] for e in failed["events"] if e["source_ip"]}))
+        self.assertEqual(k["users"], len({e["username"] for e in failed["events"] if e["username"]}))
+        self.assertLessEqual(k["detections"], whole["detections"])
+        self.assertEqual(self.get("tactic=Impact")["kpis"]["detections"], 0)
+
+    def test_upload_sidebar_has_its_filters(self):
+        page = self.client.get("/").content.decode()
+        for el in ('id="filter-from"', 'id="filter-etype"', 'id="filter-http"', 'id="filter-tactic"', 'id="filter-rule"'):
+            self.assertIn(el, page)
+        self.assertNotIn('class="pill-item win-pill"', page)
 
     def test_anchor_end_returns_the_newest_events(self):
         everything = self.get()["events"]

@@ -25,6 +25,132 @@ AI_LABEL = "AI-generated - analyst verification required."
 
 
 # ---------------------------------------------------------------------------
+# Report structure (NIST SP 800-61 Rev. 3)
+# ---------------------------------------------------------------------------
+# SP 800-61r3 (April 2025) organises incident response by the CSF 2.0 functions; the post-incident
+# report that most teams send follows this order. The Markdown, HTML and PDF reports all use it.
+STANDARD = "NIST SP 800-61r3"
+REPORT_TITLE = "NIST SP 800-61r3 Incident Report"
+SECTIONS = [
+    ("summary", "Executive Summary"),
+    ("narrative", "Incident Narrative (AI-assisted, optional)"),
+    ("findings", "Detection & Analysis: Findings"),
+    ("attack", "MITRE ATT&CK Mapping"),
+    ("timeline", "Incident Timeline (UTC)"),
+    ("iocs", "Indicators of Compromise (IOCs)"),
+    ("response", "Response Recommendations: Containment, Eradication & Recovery"),
+    ("evidence", "Evidence Handling & Chain of Custody"),
+    ("time", "Time Normalisation & Assumptions"),
+    ("gaps", "Data Quality: Parsing Gaps"),
+    ("lessons", "Lessons Learned, Metrics & Methodology"),
+]
+SECTION_NUMBER = {key: str(i) for i, (key, _) in enumerate(SECTIONS, 1)}
+SECTION_TITLE = dict(SECTIONS)
+
+
+def section(key: str) -> str:
+    """'4. MITRE ATT&CK Mapping' - the numbered heading for one report section."""
+    return f"{SECTION_NUMBER[key]}. {SECTION_TITLE[key]}"
+
+
+def indicators(detections: list) -> list[dict]:
+    """IOCs taken from the detections: attacker IPs, accounts involved and techniques seen.
+    One row per value: {type, value, alerts, worst, first_seen, last_seen, rules, note}."""
+    rows = {}
+    for d in detections:
+        values = []
+        if d.get("source_ip"):
+            external = exports.is_external(d["source_ip"])
+            values.append(("ipv4-addr" if ":" not in d["source_ip"] else "ipv6-addr", d["source_ip"],
+                           "external" if external else "internal"))
+        if d.get("username"):
+            values.append(("user-account", d["username"], "account involved"))
+        if d.get("mitre"):
+            values.append(("attack-technique", d["mitre"], exports.TECHNIQUE_NAMES.get(d["mitre"], "")))
+        for kind, value, note in values:
+            row = rows.setdefault((kind, value), {"type": kind, "value": value, "alerts": 0, "worst": "INFO",
+                                                  "first_seen": d["first_seen"], "last_seen": d["last_seen"],
+                                                  "rules": set(), "note": note})
+            row["alerts"] += 1
+            row["rules"].add(d["rule"])
+            row["first_seen"] = min(row["first_seen"], d["first_seen"])
+            row["last_seen"] = max(row["last_seen"], d["last_seen"])
+            if database.SEVERITY_RANK[d["severity"]] > database.SEVERITY_RANK[row["worst"]]:
+                row["worst"] = d["severity"]
+    order = {"ipv4-addr": 0, "ipv6-addr": 0, "user-account": 1, "attack-technique": 2}
+    out = sorted(rows.values(), key=lambda r: (order[r["type"]], -database.SEVERITY_RANK[r["worst"]],
+                                               r["first_seen"]))
+    for r in out:
+        r["rules"] = ", ".join(sorted(r["rules"]))
+    return out
+
+
+# What to do about each rule, by incident-response phase. Keyed by rule name or its prefix.
+PLAYBOOK = {
+    "R1-brute-force": [("Containment", "Block the source IP at the firewall or with fail2ban.", "ip"),
+                       ("Eradication", "Turn off SSH password login; allow keys only.", None)],
+    "R9-distributed-brute-force": [("Containment", "Block the source IPs and add account lockout / rate limits.", "ip"),
+                                   ("Eradication", "Turn off SSH password login; allow keys only.", None)],
+    "R2-successful-brute-force": [("Containment", "Treat the account as compromised: lock it, end its sessions.", "user"),
+                                  ("Eradication", "Reset its password and keys; check what it did after login.", "user"),
+                                  ("Containment", "Block the source IP at the firewall or with fail2ban.", "ip")],
+    "R3-web-scan": [("Containment", "Block or rate-limit the scanner at the WAF / reverse proxy.", "ip")],
+    "R4-scan-then-exploit": [("Containment", "Block the source IP at the WAF.", "ip"),
+                             ("Eradication", "Patch the targeted application; review every request answered with 200.", None)],
+    "R5-webshell": [("Containment", "Take the web server off the network or put it behind a strict WAF rule.", None),
+                    ("Eradication", "Remove the web shell file and look for others; rotate the server's credentials.", None),
+                    ("Recovery", "Rebuild or restore the web root from a known-good copy.", None)],
+    "R5-": [("Containment", "Block the source IP and add a WAF rule for this attack type.", "ip"),
+            ("Eradication", "Fix the input handling in the targeted page; check app and database logs for success.", None)],
+    "R6-lateral-movement": [("Containment", "Isolate both hosts; lock the account used to move.", "user"),
+                            ("Eradication", "Rotate that account's passwords and SSH keys on every host.", "user")],
+    "R7-privilege-escalation": [("Eradication", "Review sudoers and setuid files; remove rights that were not approved.", "user")],
+    "R8-T1136.001": [("Eradication", "Delete the unknown local account after saving its details as evidence.", "user")],
+    "R8-T1098": [("Eradication", "Undo the account changes (groups, rights) the attacker made.", "user")],
+    "R8-T1098.004": [("Eradication", "Remove unknown keys from authorized_keys.", "user")],
+    "R8-T1053": [("Eradication", "Remove the malicious cron job / scheduled task.", None)],
+    "R8-T1003": [("Containment", "Assume passwords on this host were stolen: reset them all.", None)],
+    "R8-T1070.001": [("Recovery", "Recover the cleared logs from central logging or backups.", None)],
+    "R8-T1059.001": [("Eradication", "Review the PowerShell commands; turn on script-block logging.", "user")],
+    "R8-T1490": [("Recovery", "Check backups and shadow copies; restore protection before recovery.", None)],
+    "R8-T1548": [("Eradication", "Review sudoers and setuid files; remove rights that were not approved.", "user")],
+    "R8-T1005": [("Recovery", "Work out which data was read and whether it must be reported.", None)],
+    "R8-": [("Eradication", "Review the commands this account ran and undo their changes.", "user")],
+}
+ALWAYS = [("Recovery", "Watch for the IOCs above coming back (SIEM alert, firewall log) for at least 30 days.", None),
+          ("Lessons learned", "Hold a short review: what was missed, which rule or control would stop it next time.", None)]
+PHASES = ["Containment", "Eradication", "Recovery", "Lessons learned"]
+
+
+def _playbook(rule: str) -> list:
+    """The most specific playbook entry for a rule: R8-T1003.008 uses "R8-T1003", R5-sqli uses "R5-"."""
+    keys = [k for k in PLAYBOOK if rule.startswith(k)]
+    return PLAYBOOK[max(keys, key=len)] if keys else []
+
+
+def response_actions(detections: list) -> list[dict]:
+    """Suggested containment, eradication and recovery steps for these detections.
+    One row per action: {phase, action, targets, rules}. Suggestions only - an analyst decides."""
+    rows = {}
+    for d in detections:
+        for phase, action, target in _playbook(d["rule"]):
+            row = rows.setdefault((phase, action), {"phase": phase, "action": action,
+                                                    "targets": set(), "rules": set()})
+            row["rules"].add(d["rule"])
+            value = d.get("source_ip") if target == "ip" else d.get("username") if target == "user" else None
+            if value:
+                row["targets"].add(value)
+    if detections:
+        for phase, action, _ in ALWAYS:
+            rows[(phase, action)] = {"phase": phase, "action": action, "targets": set(), "rules": set()}
+    out = sorted(rows.values(), key=lambda r: PHASES.index(r["phase"]))
+    for r in out:
+        r["targets"] = ", ".join(sorted(r["targets"]))
+        r["rules"] = ", ".join(sorted(r["rules"]))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Rule-based summary (no AI). Also used as the fallback when AI fails.
 # ---------------------------------------------------------------------------
 def rule_based_summary(conn) -> str:
@@ -72,19 +198,20 @@ def build_markdown(conn) -> str:
     timing = json.loads(config.TIMING_PATH.read_text()) if config.TIMING_PATH.exists() else None
 
     md = []
-    md.append("# Incident Report - ARIXA Forensic Timeline (PS-013)\n")
+    md.append(f"# {REPORT_TITLE} - ARIXA Forensic Timeline (PS-013)\n")
     md.append(f"*Generated {evidence.now_utc_iso()} by ARIXA Forensic Timeline. "
               "All times are UTC. Original logs were not modified; analysis ran on "
-              "read-only, hash-verified copies.*\n")
+              "read-only, hash-verified copies. Sections follow NIST SP 800-61 Rev. 3 "
+              "(Detect, Respond, Recover).*\n")
 
-    md.append("## 1. Summary\n")
+    md.append(f"## {section('summary')}\n")
     md.append(rule_based_summary(conn) + "\n")
     sev = ", ".join(f"{k}: {s['by_severity'].get(k, 0)}" for k in database.SEVERITIES)
     md.append(f"- Events: **{s['events']}**  |  Sources: **{s['sources']}**  |  "
               f"Detections: **{s['detections']}**  |  Parsing gaps: **{s['gaps']}**")
     md.append(f"- Events by severity: {sev}\n")
 
-    md.append("## 2. AI incident narrative (optional)\n")
+    md.append(f"## {section('narrative')}\n")
     ai = _load_ai_summary()
     if ai:
         md.append(f"> **{AI_LABEL}**  Model: `{ai.get('model')}`, generated {ai.get('generated_utc')}. "
@@ -93,7 +220,7 @@ def build_markdown(conn) -> str:
     else:
         md.append("Not used. The summary above is fully rule-based (the AI helper is optional).\n")
 
-    md.append("## 3. Detections\n")
+    md.append(f"## {section('findings')}\n")
     if detections:
         md.append("| # | Severity | Rule | MITRE | First seen (UTC) | Last seen (UTC) | IP | User | Details |")
         md.append("|---|---|---|---|---|---|---|---|---|")
@@ -108,7 +235,7 @@ def build_markdown(conn) -> str:
     from src import attack_map                       # local import keeps the module order simple
     chain = attack_map.kill_chain(detections)
     reached = [t for t in chain if t["count"]]
-    md.append("### MITRE ATT&CK kill chain\n")
+    md.append(f"## {section('attack')}\n")
     md.append(f"The activity reached **{len(reached)} of {len(chain)}** tactics: "
               + (" -> ".join(t["name"] for t in reached) or "none") + ".\n")
     md.append("| Tactic | ID | Alerts | Worst severity | Techniques |")
@@ -118,7 +245,7 @@ def build_markdown(conn) -> str:
                   f"{', '.join(t['techniques']) or '-'} |")
     md.append("")
 
-    md.append("## 4. Timeline of flagged events (UTC)\n")
+    md.append(f"## {section('timeline')}\n")
     md.append("| ID | Time (UTC) | Severity | Source | IP | User | What happened |")
     md.append("|---|---|---|---|---|---|---|")
     for e in flagged:
@@ -127,7 +254,32 @@ def build_markdown(conn) -> str:
                   f"{_md_escape(e['event_summary'])} |")
     md.append("")
 
-    md.append("## 5. Evidence integrity (SHA-256)\n")
+    md.append(f"## {section('iocs')}\n")
+    iocs = indicators(detections)
+    if iocs:
+        md.append("| Type | Value | Notes | Alerts | Worst | First seen (UTC) | Last seen (UTC) | Rules |")
+        md.append("|---|---|---|---|---|---|---|---|")
+        for r in iocs:
+            md.append(f"| {r['type']} | `{_md_escape(r['value'])}` | {_md_escape(r['note'])} | {r['alerts']} | "
+                      f"{r['worst']} | {r['first_seen']} | {r['last_seen']} | {r['rules']} |")
+        md.append("\nThe same IOCs are in the STIX 2.1 bundle and the ATT&CK Navigator layer exports.\n")
+    else:
+        md.append("No indicators: no detections fired.\n")
+
+    md.append(f"## {section('response')}\n")
+    actions = response_actions(detections)
+    if actions:
+        md.append("Suggested by ARIXA from the rules that fired. An analyst decides what to do.\n")
+        md.append("| Phase | Action | Applies to | Because of |")
+        md.append("|---|---|---|---|")
+        for a in actions:
+            md.append(f"| {a['phase']} | {_md_escape(a['action'])} | {_md_escape(a['targets']) or '-'} | "
+                      f"{a['rules'] or 'all findings'} |")
+        md.append("")
+    else:
+        md.append("No action suggested: no detections fired.\n")
+
+    md.append(f"## {section('evidence')}\n")
     md.append("| Source | Evidence copy | SHA-256 | Size (bytes) | Collected (UTC) | Verify |")
     md.append("|---|---|---|---|---|---|")
     for m in manifest:
@@ -141,7 +293,7 @@ def build_markdown(conn) -> str:
               f"({len(evidence.read_custody_log())} entries, {chain_text}). Each entry is sealed with "
               "SHA-256(previous seal + entry), so any edited, deleted or re-ordered line is detected.\n")
 
-    md.append("## 6. Time normalisation and assumptions\n")
+    md.append(f"## {section('time')}\n")
     md.append("Every timestamp was converted to UTC. The following assumptions and "
               "corrections were applied per source:\n")
     for source, items in notes.items():
@@ -162,7 +314,7 @@ def build_markdown(conn) -> str:
             md.append(f"  - evidence: `{line[:160].replace('`', chr(39))}`")
     md.append("")
 
-    md.append("## 7. Parsing gaps\n")
+    md.append(f"## {section('gaps')}\n")
     md.append(f"{len(gaps)} line(s) could not be parsed and were kept aside (not dropped). "
               f"Full list: `{config.GAPS_PATH.name}`.\n")
     if gaps:
@@ -173,7 +325,8 @@ def build_markdown(conn) -> str:
                       f"`{_md_escape(g['raw_line'][:120])}` |")
     md.append("")
 
-    md.append("## 8. Triage time vs manual baseline\n")
+    md.append(f"## {section('lessons')}\n")
+    md.append("### Triage time vs manual baseline\n")
     if timing:
         secs = timing["tool_seconds"]
         manual = timing["manual_baseline_minutes"] * 60
@@ -185,12 +338,13 @@ def build_markdown(conn) -> str:
     else:
         md.append("No timing recorded yet - run an ingest first.\n")
 
-    md.append("## 9. Method (NIST SP 800-86)\n")
+    md.append("### Method (NIST SP 800-61r3 and SP 800-86)\n")
     md.append("- **Collection** - logs copied read-only, SHA-256 hashed, manifest + chain of custody.")
     md.append("- **Examination** - two parsers (Linux auth.log, Nginx/Apache access.log); times "
               "normalised to UTC with time-zone, DST and clock-skew handling; gaps recorded.")
     md.append("- **Analysis** - rule-based detections with MITRE ATT&CK labels.")
-    md.append("- **Reporting** - this document.\n")
+    md.append("- **Reporting** - this document, in the NIST SP 800-61r3 order: detect and analyse, "
+              "respond (contain, eradicate), recover, and improve.\n")
     md.append("*Scope: defensive log analysis only. No live-system access, no malware removal, "
               "not a forensic certification.*")
     return "\n".join(md) + "\n"
@@ -226,6 +380,11 @@ def build_html(conn=None) -> str:
     def esc(text):
         return html.escape(str(text if text is not None else ""))
 
+    SN = SECTION_NUMBER                                             # shared NIST SP 800-61r3 section list
+    ST = {key: html.escape(title) for key, title in SECTION_TITLE.items()}
+    iocs = indicators(detections)
+    actions = response_actions(detections)
+
     def get_geo(source_file):
         sf = str(source_file or "").lower()
         if "london" in sf or "03a" in sf or "05_" in sf:
@@ -249,7 +408,7 @@ def build_html(conn=None) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ARIXA Forensic DFIR Incident Report — PS-013</title>
+  <title>NIST SP 800-61r3 Incident Report — ARIXA PS-013</title>
   <style>
     :root {{
       --bg: #F8FAFC;
@@ -553,7 +712,7 @@ def build_html(conn=None) -> str:
 
   <div class="top-action-bar">
     <div>
-      <strong>ARIXA DFIR Incident Report</strong> &middot; Automated Forensic Timeline
+      <strong>NIST SP 800-61r3 Incident Report</strong> &middot; ARIXA Forensic Timeline
     </div>
     <div style="display:flex;gap:8px">
       <button onclick="window.print()" class="btn btn-primary">
@@ -569,8 +728,8 @@ def build_html(conn=None) -> str:
   </div>
 
   <div class="cover-banner">
-    <div class="brand-tag">Incident Response &middot; DFIR Report</div>
-    <h1 class="cover-title">ARIXA Forensic DFIR Incident Report</h1>
+    <div class="brand-tag">Incident Response &middot; Structured per NIST SP 800-61 Rev. 3</div>
+    <h1 class="cover-title">NIST SP 800-61r3 Incident Report</h1>
     <div class="cover-sub">Unified Multi-Source Forensic Timeline &middot; Problem Statement PS-013</div>
     <div class="cover-meta">
       <div><strong>Generated:</strong> {esc(evidence.now_utc_iso())}</div>
@@ -613,7 +772,7 @@ def build_html(conn=None) -> str:
       </div>
     </div>
 
-    <h2 class="section-title"><span class="section-num">1</span> Executive Incident Summary</h2>
+    <h2 class="section-title"><span class="section-num">{SN["summary"]}</span> {ST["summary"]}</h2>
     <p style="margin-bottom:12px;font-size:0.90rem;line-height:1.6">
       A unified chronological timeline comprising <strong>{s.get("events", 0)} events</strong> from <strong>{s.get("sources", 0)} independent evidence sources</strong> was constructed spanning <code>{esc(s.get("first", "N/A"))}</code> to <code>{esc(s.get("last", "N/A"))}</code> UTC.
       Automated deterministic correlation identified <strong>{len(detections)} threat detection patterns</strong>, listed in chronological order:
@@ -648,7 +807,7 @@ def build_html(conn=None) -> str:
       <span class="sev sev-info">INFO: {info_count}</span>
     </div>
 
-    <h2 class="section-title"><span class="section-num">2</span> Guarded AI Incident Narrative</h2>"""
+    <h2 class="section-title"><span class="section-num">{SN["narrative"]}</span> {ST["narrative"]}</h2>"""
 
     if ai_data and ai_data.get("narrative"):
         doc += f"""
@@ -665,7 +824,7 @@ def build_html(conn=None) -> str:
     </p>"""
 
     doc += f"""
-    <h2 class="section-title"><span class="section-num">3</span> MITRE ATT&amp;CK Threat Detections Table</h2>
+    <h2 class="section-title"><span class="section-num">{SN["findings"]}</span> {ST["findings"]}</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -694,12 +853,12 @@ def build_html(conn=None) -> str:
             <td class="mono">{esc(d.get("first_seen"))}</td>
           </tr>"""
 
-    doc += """
+    doc += f"""
         </tbody>
       </table>
     </div>
 
-    <h2 class="section-title"><span class="section-num">4</span> MITRE ATT&amp;CK Kill Chain Progression</h2>
+    <h2 class="section-title"><span class="section-num">{SN["attack"]}</span> {ST["attack"]}</h2>
     <p style="font-size:0.86rem;margin-bottom:12px;color:#334155">
       The intrusion progressed through <strong>""" + str(len(reached)) + " of " + str(len(chain)) + """ recognized tactics</strong>: """ + esc(" -> ".join(t["name"] for t in reached) if reached else "None") + """.
     </p>
@@ -733,7 +892,7 @@ def build_html(conn=None) -> str:
       </table>
     </div>
 
-    <h2 class="section-title"><span class="section-num">5</span> Chronological Timeline of Flagged Events ({len(flagged)} Events)</h2>
+    <h2 class="section-title"><span class="section-num">{SN["timeline"]}</span> {ST["timeline"]} ({len(flagged)} flagged events)</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -771,8 +930,85 @@ def build_html(conn=None) -> str:
         </tbody>
       </table>
     </div>
+"""
 
-    <h2 class="section-title"><span class="section-num">6</span> Evidence Cryptographic Integrity (SHA-256)</h2>
+    doc += f"""
+    <h2 class="section-title"><span class="section-num">{SN["iocs"]}</span> {ST["iocs"]}</h2>"""
+    if iocs:
+        doc += """
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:120px">Type</th>
+            <th>Value</th>
+            <th style="width:70px">Alerts</th>
+            <th style="width:90px">Worst</th>
+            <th style="width:165px">First Seen (UTC)</th>
+            <th style="width:165px">Last Seen (UTC)</th>
+            <th>Rules</th>
+          </tr>
+        </thead>
+        <tbody>"""
+        for r in iocs:
+            doc += f"""
+          <tr>
+            <td class="mono">{esc(r["type"])}</td>
+            <td><span class="mono" style="font-weight:700">{esc(r["value"])}</span>
+              <div style="font-size:0.72rem;color:var(--muted)">{esc(r["note"])}</div></td>
+            <td class="mono">{r["alerts"]}</td>
+            <td><span class="sev sev-{r["worst"].lower()}">{esc(r["worst"])}</span></td>
+            <td class="mono">{esc(r["first_seen"])}</td>
+            <td class="mono">{esc(r["last_seen"])}</td>
+            <td class="mono" style="font-size:0.74rem">{esc(r["rules"])}</td>
+          </tr>"""
+        doc += """
+        </tbody>
+      </table>
+    </div>
+    <p style="font-size:0.80rem;color:var(--muted);margin-bottom:28px">
+      The same indicators ship in the OASIS STIX 2.1 bundle and the MITRE ATT&amp;CK Navigator layer exports.
+    </p>"""
+    else:
+        doc += """
+    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:28px">No indicators: no detections fired.</p>"""
+
+    doc += f"""
+    <h2 class="section-title"><span class="section-num">{SN["response"]}</span> {ST["response"]}</h2>"""
+    if actions:
+        doc += """
+    <p style="font-size:0.84rem;color:#334155;margin-bottom:10px">
+      Suggested by ARIXA from the rules that fired. An analyst decides what to do.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:130px">Phase</th>
+            <th>Action</th>
+            <th style="width:200px">Applies To</th>
+            <th style="width:220px">Because Of</th>
+          </tr>
+        </thead>
+        <tbody>"""
+        for a in actions:
+            doc += f"""
+          <tr>
+            <td style="font-weight:700">{esc(a["phase"])}</td>
+            <td>{esc(a["action"])}</td>
+            <td class="mono">{esc(a["targets"] or "-")}</td>
+            <td class="mono" style="font-size:0.74rem">{esc(a["rules"] or "all findings")}</td>
+          </tr>"""
+        doc += """
+        </tbody>
+      </table>
+    </div>"""
+    else:
+        doc += """
+    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:28px">No action suggested: no detections fired.</p>"""
+
+    doc += f"""
+    <h2 class="section-title"><span class="section-num">{SN["evidence"]}</span> {ST["evidence"]}</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -808,7 +1044,7 @@ def build_html(conn=None) -> str:
       Chain of Custody Log: <code>{esc(config.CUSTODY_LOG_PATH.name)}</code> ({len(evidence.read_custody_log())} immutable actions recorded).
     </p>
 
-    <h2 class="section-title"><span class="section-num">7</span> Time Normalization &amp; Geographic Origin Assumptions</h2>
+    <h2 class="section-title"><span class="section-num">{SN["time"]}</span> {ST["time"]}</h2>
     <p style="font-size:0.85rem;color:#334155;margin-bottom:12px">
       All server log timestamps were normalized to UTC. The following timezone mappings, clock drift corrections, and geographic datacenters were applied:
     </p>
@@ -827,7 +1063,7 @@ def build_html(conn=None) -> str:
     doc += f"""
     </div>
 
-    <h2 class="section-title"><span class="section-num">8</span> Parsing Gaps ({len(gaps)} Lines Preserved)</h2>"""
+    <h2 class="section-title"><span class="section-num">{SN["gaps"]}</span> {ST["gaps"]} ({len(gaps)} lines preserved)</h2>"""
 
     if gaps:
         doc += """
@@ -860,8 +1096,8 @@ def build_html(conn=None) -> str:
       &#10004;&#65039; Zero parsing gaps. 100% of ingested lines were parsed and indexed successfully.
     </p>"""
 
-    doc += """
-    <h2 class="section-title"><span class="section-num">9</span> Performance Benchmarking &amp; Forensic Methodology</h2>
+    doc += f"""
+    <h2 class="section-title"><span class="section-num">{SN["lessons"]}</span> {ST["lessons"]}</h2>
     <div style="font-size:0.84rem;color:#334155;line-height:1.7">"""
 
     if timing:
@@ -873,12 +1109,13 @@ def build_html(conn=None) -> str:
       <p>&bull; <strong>Manual SOC Baseline:</strong> {timing.get('manual_baseline_minutes', 45)} minutes &rarr; <strong>Performance Acceleration:</strong> {speed}.</p>"""
 
     doc += """
-      <p>&bull; <strong>Forensic Compliance:</strong> Aligned with NIST SP 800-86 Guide to Integrating Forensic Techniques into Incident Response (Acquisition, Examination, Analysis, Reporting).</p>
+      <p>&bull; <strong>Report Structure:</strong> Follows NIST SP 800-61 Rev. 3 (April 2025, CSF 2.0 profile): detect and analyse, respond (contain, eradicate), recover, and improve.</p>
+      <p>&bull; <strong>Forensic Method:</strong> NIST SP 800-86 (Collection, Examination, Analysis, Reporting).</p>
       <p>&bull; <strong>Defensive Scope:</strong> Read-only forensic analysis. Original evidence remains 100% unaltered.</p>
     </div>
 
     <div style="margin-top:40px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;color:var(--muted)">
-      <div>ARIXA Forensic DFIR Incident Report &middot; Built for AIORI-3 Hackathon (Problem Statement PS-013)</div>
+      <div>NIST SP 800-61r3 Incident Report &middot; ARIXA Forensic Timeline &middot; Built for AIORI-3 Hackathon (Problem Statement PS-013)</div>
       <div>100% Defensive &middot; SHA-256 Cryptographic Chain of Custody</div>
     </div>
 
@@ -945,7 +1182,7 @@ class ForensicPDF(FPDF):
         if self.page_no() > 1:
             self.set_font("Helvetica", "B", 7.5)
             self.set_text_color(100, 116, 139)
-            self.cell(100, 4, "ARIXA FORENSIC DFIR REPORT  |  PROBLEM STATEMENT PS-013", align="L")
+            self.cell(100, 4, "NIST SP 800-61r3 INCIDENT REPORT  |  ARIXA PS-013", align="L")
             self.set_font("Helvetica", "", 7.5)
             self.set_text_color(148, 163, 184)
             self.cell(0, 4, "All times UTC | Hash-Verified Evidence", align="R")
@@ -1007,12 +1244,12 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.set_xy(16, 17)
     pdf.set_font("Helvetica", "B", 14)
     pdf.set_text_color(255, 255, 255)
-    pdf.cell(0, 6, "ARIXA FORENSIC DFIR INCIDENT REPORT")
+    pdf.cell(0, 6, "NIST SP 800-61r3 INCIDENT REPORT  |  ARIXA")
 
     pdf.set_xy(16, 24)
     pdf.set_font("Helvetica", "", 8.5)
     pdf.set_text_color(148, 163, 184)
-    pdf.cell(0, 5, "Unified Digital Forensics Timeline & Incident Investigation  |  Problem Statement PS-013")
+    pdf.cell(0, 5, "Structured per NIST SP 800-61 Rev. 3 (CSF 2.0)  |  Unified Forensic Timeline  |  Problem Statement PS-013")
 
     pdf.set_xy(16, 30)
     pdf.set_font("Helvetica", "I", 7.5)
@@ -1080,7 +1317,7 @@ def _write_structured_pdf(conn, path) -> bool:
         pdf.ln(3)
 
     # Section 1. Summary
-    print_section_header("1", "Executive Incident Summary")
+    print_section_header(SECTION_NUMBER["summary"], SECTION_TITLE["summary"])
     pdf.set_font("Helvetica", "", 8.5)
     pdf.set_text_color(30, 41, 59)
 
@@ -1115,7 +1352,7 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.ln(5)
 
     # Section 2. AI Narrative
-    print_section_header("2", "AI Incident Narrative (Optional)")
+    print_section_header(SECTION_NUMBER["narrative"], SECTION_TITLE["narrative"])
     ai = _load_ai_summary()
     if ai and ai.get("narrative"):
         narrative = _clean_text(ai.get("narrative", ""))
@@ -1134,7 +1371,7 @@ def _write_structured_pdf(conn, path) -> bool:
         pdf.ln(4)
 
     # Section 3. Detections Table
-    print_section_header("3", "Deterministic MITRE ATT&CK Detections")
+    print_section_header(SECTION_NUMBER["findings"], SECTION_TITLE["findings"])
     if detections:
         pdf.set_font("Helvetica", "", 7.5)
         with pdf.table(col_widths=(8, 20, 20, 38, 76, 24), line_height=4.2, text_align="LEFT") as table:
@@ -1157,7 +1394,7 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.ln(4)
 
     # Section 4. Kill Chain
-    print_section_header("4", "MITRE ATT&CK Kill Chain Progression")
+    print_section_header(SECTION_NUMBER["attack"], SECTION_TITLE["attack"])
     chain = attack_map.kill_chain(detections)
     reached = [t for t in chain if t.get("count", 0) > 0]
     pdf.set_font("Helvetica", "", 8.5)
@@ -1184,7 +1421,7 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.ln(4)
 
     # Section 5. Flagged Events Timeline
-    print_section_header("5", f"Chronological Timeline of Flagged Events ({len(flagged)} Events)")
+    print_section_header(SECTION_NUMBER["timeline"], f"{SECTION_TITLE['timeline']} ({len(flagged)} flagged events)")
     if flagged:
         pdf.set_font("Helvetica", "", 7.0)
         with pdf.table(col_widths=(10, 32, 18, 34, 24, 18, 50), line_height=3.8, text_align="LEFT") as table:
@@ -1208,8 +1445,56 @@ def _write_structured_pdf(conn, path) -> bool:
         pdf.cell(0, 4, "No flagged events found.")
     pdf.ln(4)
 
-    # Section 6. Evidence Integrity
-    print_section_header("6", "Evidence Cryptographic Integrity (SHA-256)")
+    # Indicators of compromise
+    print_section_header(SECTION_NUMBER["iocs"], SECTION_TITLE["iocs"])
+    iocs = indicators(detections)
+    if iocs:
+        pdf.set_font("Helvetica", "", 7.0)
+        with pdf.table(col_widths=(24, 40, 12, 18, 32, 32, 28), line_height=3.8, text_align="LEFT") as table:
+            header = table.row()
+            for h in ["Type", "Value", "Alerts", "Worst", "First seen (UTC)", "Last seen (UTC)", "Rules"]:
+                header.cell(h, style=hdr_font)
+            for r in iocs:
+                row = table.row()
+                row.cell(r["type"])
+                row.cell(_clean_text(f"{r['value']} ({r['note']})" if r["note"] else r["value"]))
+                row.cell(str(r["alerts"]))
+                row.cell(r["worst"], style=sev_map.get(r["worst"], sev_info))
+                row.cell(r["first_seen"])
+                row.cell(r["last_seen"])
+                row.cell(_clean_text(r["rules"]))
+    else:
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.cell(0, 4, "No indicators: no detections fired.")
+    pdf.ln(4)
+
+    # Response recommendations
+    print_section_header(SECTION_NUMBER["response"], SECTION_TITLE["response"])
+    actions = response_actions(detections)
+    if actions:
+        pdf.set_font("Helvetica", "I", 7.5)
+        pdf.set_text_color(71, 85, 105)
+        pdf.cell(0, 4, "Suggested by ARIXA from the rules that fired. An analyst decides what to do.")
+        pdf.ln(5)
+        pdf.set_text_color(30, 41, 59)
+        pdf.set_font("Helvetica", "", 7.0)
+        with pdf.table(col_widths=(24, 82, 40, 40), line_height=3.8, text_align="LEFT") as table:
+            header = table.row()
+            for h in ["Phase", "Action", "Applies to", "Because of"]:
+                header.cell(h, style=hdr_font)
+            for a in actions:
+                row = table.row()
+                row.cell(a["phase"])
+                row.cell(_clean_text(a["action"]))
+                row.cell(_clean_text(a["targets"] or "-"))
+                row.cell(_clean_text(a["rules"] or "all findings"))
+    else:
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.cell(0, 4, "No action suggested: no detections fired.")
+    pdf.ln(4)
+
+    # Evidence handling
+    print_section_header(SECTION_NUMBER["evidence"], SECTION_TITLE["evidence"])
     pdf.set_font("Helvetica", "", 8)
     pdf.set_text_color(30, 41, 59)
     pdf.multi_cell(0, 4.0, "Every log source was ingested into read-only storage and cryptographically hashed upon arrival. Re-verifying SHA-256 hashes against original manifest confirms zero data tampering.")
@@ -1238,7 +1523,7 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.ln(4)
 
     # Section 7. Time Normalization & Assumptions
-    print_section_header("7", "Time Normalization & Geographic Origin Assumptions")
+    print_section_header(SECTION_NUMBER["time"], SECTION_TITLE["time"])
     pdf.set_font("Helvetica", "", 8)
     pdf.set_text_color(30, 41, 59)
     pdf.multi_cell(0, 4.0, "All server logs were converted from raw local server time to normalized Coordinated Universal Time (UTC). Any configured clock skew and timezone offsets were applied:")
@@ -1258,7 +1543,7 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.ln(3)
 
     # Section 8. Parsing Gaps
-    print_section_header("8", f"Parsing Gaps ({len(gaps)} Unparsed Lines)")
+    print_section_header(SECTION_NUMBER["gaps"], f"{SECTION_TITLE['gaps']} ({len(gaps)} unparsed lines)")
     pdf.set_font("Helvetica", "", 8)
     pdf.set_text_color(30, 41, 59)
     pdf.multi_cell(0, 4.0, f"{len(gaps)} line(s) could not be parsed by known grammar rules and were preserved without loss for audit inspection:")
@@ -1283,7 +1568,7 @@ def _write_structured_pdf(conn, path) -> bool:
     pdf.ln(4)
 
     # Section 9. Triage Performance
-    print_section_header("9", "Performance Benchmarking & Forensic Methodology")
+    print_section_header(SECTION_NUMBER["lessons"], SECTION_TITLE["lessons"])
     pdf.set_font("Helvetica", "", 8)
     pdf.set_text_color(30, 41, 59)
     if timing:
@@ -1295,7 +1580,9 @@ def _write_structured_pdf(conn, path) -> bool:
         pdf.cell(0, 4, _clean_text(f"* Manual SOC Baseline Estimate: {timing.get('manual_baseline_minutes', 45)} minutes  ->  Performance Acceleration: {speed}."))
         pdf.ln(4.5)
 
-    pdf.cell(0, 4, "* Compliance Framework: NIST SP 800-86 Guide to Integrating Forensic Techniques into Incident Response.")
+    pdf.cell(0, 4, "* Report Structure: NIST SP 800-61 Rev. 3 - detect and analyse, respond, recover, improve.")
+    pdf.ln(4.5)
+    pdf.cell(0, 4, "* Forensic Method: NIST SP 800-86 (Collection, Examination, Analysis, Reporting).")
     pdf.ln(4.5)
     pdf.cell(0, 4, "* Scope & Legal Notice: Defensive analysis only. Read-only forensic acquisition. Chain of custody cryptographically maintained.")
     pdf.ln(6)
@@ -1407,17 +1694,19 @@ def _csv(rows: list) -> str:
 CASE_README = """ARIXA Forensic Timeline - case export
 =====================================
 incident_report.md / .pdf / .html
-                            the incident report (Markdown, PDF, and interactive HTML)
-timeline.csv                every event, UTC, sorted by time (raw_log = original line)
+                            NIST SP 800-61r3 incident report (Markdown, PDF, and interactive HTML)
+timeline.csv                RFC 4180 CSV: every event, UTC, sorted by time (raw_log = original line)
 detections.csv              rule-based detections with MITRE ATT&CK labels
 parsing_gaps.csv            lines that could not be parsed
 evidence_manifest.json      SHA-256, size and collection time of every evidence copy
 evidence/                   the read-only evidence copies themselves
 exports/                    the same timeline for other tools:
-  timeline_timesketch.jsonl   Timesketch import (message, datetime, timestamp_desc + all fields)
-  timeline_l2t.csv            plaso / log2timeline l2t_csv super-timeline (Timeline Explorer, Excel)
-  iocs_stix2.json             STIX 2.1 bundle: external attacker IPs as indicators, MITRE ATT&CK
-                              techniques as attack patterns, with sightings
+  timeline_timesketch.jsonl   Google Timesketch timeline (message, datetime, timestamp_desc + all fields)
+  timeline_l2t.csv            Plaso L2T super-timeline, l2t_csv (Timeline Explorer, Excel)
+  iocs_stix2.json             OASIS STIX 2.1 threat intelligence bundle: external attacker IPs as
+                              indicators, MITRE ATT&CK techniques as attack patterns, with sightings
+  attack_navigator_layer.json MITRE ATT&CK Navigator layer v4.5: open it in the ATT&CK Navigator
+                              (Open Existing Layer) to see every technique coloured by severity
 chain_of_custody.log        append-only log of every action; each line ends with
                             chain=SHA-256(previous line's chain value + this line without it),
                             the first line chaining to 64 zeros (or, if older unsealed

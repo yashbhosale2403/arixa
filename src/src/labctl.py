@@ -20,7 +20,7 @@ LAB_DIR = config.PROJECT_DIR.parent / "lab"
 COMPOSE = LAB_DIR / "docker-compose.yml"
 PROJECT = "arixa-lab"
 TOKEN_PATH = config.PROJECT_DIR / "keys" / "live_token.txt"
-SERVERS = ["web01", "bastion", "db01", "attacker", "normal-traffic"]
+SERVERS = ["web01", "bastion", "db01", "app01", "dc01", "files01", "ws01", "attacker", "normal-traffic"]
 
 # The fixed menu of lab exercises. The web layer and start_attack only ever accept a KEY from
 # this dict; the script name and step count come from here, never from the request, so no text
@@ -54,21 +54,24 @@ ATTACKS = {
             "steps": 1, "detect": ["R5-xss"],
             "blurb": "Script payloads in web parameters against web01."},
     "webshell": {"title": "Web shell", "target": "web01", "mitre": "T1505.003", "script": "webshell.sh",
-                 "steps": 1, "detect": ["R5-webshell"],
-                 "blurb": "Runs commands through a web shell planted on web01."},
+                 "steps": 2, "detect": ["R5-webshell"],
+                 "blurb": "Plants a web shell on web01, then runs commands and reads the app secrets."},
     "privesc": {"title": "Privilege escalation", "target": "bastion", "mitre": "T1548 / T1003.008",
                 "script": "privesc.sh", "steps": 3,
-                "detect": ["R7-privilege-escalation", "R8-T1003.008"],
-                "blurb": "Breaks in, then uses sudo to read /etc/shadow and more."},
-    "lateral": {"title": "Lateral movement", "target": "web01 → db01", "mitre": "T1021.004",
-                "script": "lateral.sh", "steps": 3, "detect": ["R6-lateral-movement"],
-                "blurb": "Web shell on web01, then pivots across to the other servers."},
-    "exfil": {"title": "Data theft", "target": "db01", "mitre": "T1005", "script": "exfil.sh",
-              "steps": 2, "detect": ["R8-T1005"],
-              "blurb": "Reaches db01 through bastion and dumps the database."},
+                "detect": ["R7-privilege-escalation", "R8-T1003.008", "R8-T1098.004", "R8-T1548.001"],
+                "blurb": "Breaks in, reads /etc/shadow with sudo, then plants an SSH key and a SUID backdoor."},
+    "lateral": {"title": "Lateral movement", "target": "web01 → bastion → app01 / dc01 / files01",
+                "mitre": "T1021.004", "script": "lateral.sh", "steps": 4,
+                "detect": ["R6-lateral-movement", "R8-T1003.008", "R8-T1098.004"],
+                "blurb": "Web shell on web01, steal creds, jump to the bastion, then fan out across the corporate network."},
+    "exfil": {"title": "Data theft", "target": "bastion → db01 / files01", "mitre": "T1005",
+              "script": "exfil.sh", "steps": 3, "detect": ["R8-T1005", "R8-T1003.008"],
+              "blurb": "Pivots to db01 and the file server, dumps the database and stages files to steal."},
     "full": {"title": "Full attack chain", "target": "all", "mitre": "multiple", "script": "full.sh",
-             "steps": 4, "detect": ["R3-web-scan", "R1-brute-force", "R8-T1003.008", "R8-T1005"],
-             "blurb": "The whole story: scan → exploit → break in → pivot → steal data."},
+             "steps": 6,
+             "detect": ["R3-web-scan", "R5-sqli", "R5-webshell", "R1-brute-force",
+                        "R8-T1003.008", "R8-T1005", "R8-T1548.001"],
+             "blurb": "The whole intrusion across the network: recon → exploit → break in → pivot → steal → persist."},
 }
 LEVELS = ("low", "normal", "high")      # how much noise an exercise makes
 DEFAULT_ATTACK = "full"

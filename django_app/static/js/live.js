@@ -14,24 +14,34 @@
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[c]));
 
   // ---------------------------------------------------------------- data
+  // First load (and after a reset or re-parse): only the newest TAIL events, so a big case opens
+  // at once. After that, each poll asks only for what arrived since the newest event held.
+  const TAIL = 3000;
   async function poll(fromStart) {
+    fromStart = fromStart || state.total === undefined;
     if (fromStart) {
       state.events = []; state.byId.clear(); state.maxId = 0;
     }
-    let more = true, data = null;
+    const prevTotal = fromStart ? null : state.total;
+    let more = true, data = null, added = 0, first = fromStart;
     while (more) {
-      const r = await fetch(`/api/live/updates/?since=${state.maxId}`, { headers: { "X-Requested-With": "XMLHttpRequest" } });
-      if (r.status === 401) { location.href = "/login/?next=/live/"; return; }
+      const q = first ? `tail=${TAIL}` : `since=${state.maxId}`;
+      const r = await fetch(`/api/live/updates/?${q}`, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+      if (r.status === 401 || r.redirected) { location.href = "/login/?next=/live/"; return; }
       if (!r.ok) throw new Error(`updates: HTTP ${r.status}`);
       data = await r.json();
       for (const e of data.events) {
-        if (!state.byId.has(e.id)) { state.events.push(e); state.byId.set(e.id, e); }
+        if (!state.byId.has(e.id)) { state.events.push(e); state.byId.set(e.id, e); added++; }
         if (e.id > state.maxId) state.maxId = e.id;
       }
-      more = data.events.length >= 400;
+      more = !first && data.events.length >= 400;                 // a burst: keep reading until caught up
+      first = false;
     }
-    // A re-parse (clock fix) or a reset replaces rows: start over when the counts disagree.
-    if (!fromStart && state.events.length !== data.events_total) return poll(true);
+    // A re-parse (clock fix) or a reset replaces rows: the total then falls short of what was added.
+    // (A line counted on one poll is never fetched twice, and one fetched but not yet counted only
+    // makes the next total larger, so ordinary traffic never triggers this.)
+    if (prevTotal !== null && data.events_total < prevTotal + added) { state.total = undefined; return poll(true); }
+    state.total = data.events_total;
     if (state.events.length > MAX_EVENTS) {
       for (const e of state.events.splice(0, state.events.length - MAX_EVENTS)) state.byId.delete(e.id);
     }
@@ -111,6 +121,7 @@
       const a = b.dataset.lab;
       b.disabled = busy || ((a === "stop") && !anyUp);
     }
+    paintLabState(lab, anyUp, busy);
     const job = lab.job;
     let text = "";
     if (job.action) {
@@ -181,13 +192,55 @@
     }
   });
 
+  // The status light and the coloured Start / Stop buttons say at a glance whether the lab is up.
+  function paintLabState(lab, anyUp, busy) {
+    const total = lab.containers.length, up = lab.containers.filter((c) => c.state === "running").length;
+    let st, text;
+    if (!lab.docker) { st = "error"; text = "Docker not found"; }
+    else if (busy && lab.job.action === "up") { st = "busy"; text = "Lab starting…"; }
+    else if (busy && lab.job.action === "down") { st = "busy"; text = "Lab stopping…"; }
+    else if (anyUp && up === total) { st = "on"; text = `Lab running · ${up}/${total}`; }
+    else if (anyUp) { st = "partial"; text = `Lab partly up · ${up}/${total}`; }
+    else { st = "off"; text = "Lab stopped"; }
+    const light = $("lab-light");
+    if (light.dataset.state !== st) light.dataset.state = st;
+    $("lab-light-text").textContent = text;
+    const start = $("lab-start-btn"), stop = $("lab-stop-btn");
+    const on = st === "on";
+    start.classList.toggle("btn-primary", !on);
+    start.classList.toggle("lab-btn-on", on);
+    start.innerHTML = on ? "&#10003; Lab running" : (st === "busy" && lab.job.action === "up" ? "Starting…" : "&#9654; Start lab");
+    start.disabled = busy || on;
+    stop.classList.toggle("btn-danger", anyUp && !busy);
+    stop.classList.toggle("btn-secondary", !(anyUp && !busy));
+  }
+
+  // The status-light key closes on a click elsewhere or Esc.
+  document.addEventListener("click", (ev) => {
+    const d = document.querySelector(".lab-legend[open]");
+    if (d && !d.contains(ev.target)) d.open = false;
+  });
+  document.addEventListener("keydown", (ev) => {
+    const d = document.querySelector(".lab-legend[open]");
+    if (d && ev.key === "Escape") { d.open = false; d.querySelector("summary").focus(); }
+  });
+
+  function showLevelHelp() {
+    const v = ($("attack-level") && $("attack-level").value) || "normal";
+    document.querySelectorAll("#attack-level-help .level-row").forEach((r) => r.classList.toggle("active", r.dataset.level === v));
+  }
+
   let attackMenuBuilt = false;
   function renderAttackMenu(lab, attackerUp, busy) {
     const wrap = $("attack-menu-wrap");
     wrap.style.display = "";
     if (!attackMenuBuilt && (lab.attacks || []).length) {
       $("attack-level").innerHTML = (lab.levels || ["normal"]).map(
-        (l) => `<option value="${esc(l)}"${l === "normal" ? " selected" : ""}>${esc(l)}</option>`).join("");
+        (l) => `<option value="${esc(l)}"${l === "normal" ? " selected" : ""}>${esc(
+          { low: "Low – quiet, may stay under the alert threshold", normal: "Normal – clear attack, rule fires",
+            high: "High – loud, many lines" }[l] || l)}</option>`).join("");
+      $("attack-level").addEventListener("change", showLevelHelp);
+      showLevelHelp();
       $("attack-menu").innerHTML = lab.attacks.map((a) => `
         <div class="atk" data-atk-card="${esc(a.name)}">
           <div class="atk-head"><span class="atk-title">${esc(a.title)}</span><span class="atk-mitre">${esc(a.mitre)}</span></div>

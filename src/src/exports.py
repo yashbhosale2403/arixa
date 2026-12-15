@@ -8,8 +8,11 @@ exports.py - hand the timeline to the tools other teams already use.
   stix_bundle()       STIX 2.1 bundle of what was learned: attacker IPs as indicators, the
                       MITRE ATT&CK techniques seen, how they connect, and when they were sighted.
                       Only addresses outside private ranges become indicators.
+  navigator_layer()   MITRE ATT&CK Navigator layer (layer format v4.5): every technique the rules
+                      saw, scored and coloured by its worst severity, ready to open in
+                      https://mitre-attack.github.io/attack-navigator/ ("Open Existing Layer").
 
-All three are built from the stored timeline, so they match the dashboard and report exactly.
+All four are built from the stored timeline, so they match the dashboard and report exactly.
 No extra library is needed. The original log line is always carried along (raw_log).
 """
 import csv
@@ -22,7 +25,8 @@ from datetime import datetime, timezone
 
 from src import attack_map, database, evidence, normalize, parsers
 
-FILES = {"timesketch": "timeline_timesketch.jsonl", "l2t": "timeline_l2t.csv", "stix": "iocs_stix2.json"}
+FILES = {"timesketch": "timeline_timesketch.jsonl", "l2t": "timeline_l2t.csv", "stix": "iocs_stix2.json",
+         "navigator": "attack_navigator_layer.json"}
 
 DATA_TYPES = {parsers.AUTH: "arixa:linux:auth", parsers.ACCESS: "arixa:web:access",
               parsers.WINEVT: "arixa:windows:event"}
@@ -252,20 +256,102 @@ def stix_bundle(conn) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# MITRE ATT&CK Navigator layer (format v4.5)
+# ---------------------------------------------------------------------------
+NAVIGATOR_VERSIONS = {"navigator": "5.1.0", "layer": "4.5"}   # no "attack": Navigator uses its newest ATT&CK
+# Score = severity rank + 1, so even an INFO finding is coloured. Colours match the dashboard's badges.
+NAVIGATOR_COLORS = {"INFO": "#93c5fd", "WARN": "#fcd34d", "HIGH": "#fb923c", "CRITICAL": "#ef4444"}
+
+
+def _tactic_shortname(tactic: str) -> str:
+    return tactic.lower().replace(" ", "-")          # "Credential Access" -> "credential-access"
+
+
+def navigator_layer(conn) -> dict:
+    """The techniques the rules found, as an ATT&CK Navigator layer (a dict; json.dumps it to save).
+
+    One entry per technique and tactic. Score and colour come from the worst severity seen;
+    the comment and metadata say which rules fired, how often, when, and from where."""
+    detections = database.get_detections(conn)
+    found = defaultdict(list)
+    for d in detections:
+        if d["mitre"]:
+            found[d["mitre"]].append(d)
+
+    techniques = []
+    for technique in sorted(found):
+        hits = found[technique]
+        worst = max((h["severity"] for h in hits), key=database.SEVERITY_RANK.get)
+        first = min(h["first_seen"] for h in hits)
+        last = max(h["last_seen"] for h in hits)
+        ips = sorted({h["source_ip"] for h in hits if h["source_ip"]})
+        users = sorted({h["username"] for h in hits if h["username"]})
+        titles = sorted({h["title"] for h in hits})
+        events = sum(len(h.get("event_ids") or []) for h in hits)
+        comment = (f"{len(hits)} ARIXA alert(s), worst {worst}: " + "; ".join(titles)
+                   + f". Seen {_iso(first)} to {_iso(last)} (UTC).")
+        metadata = [{"name": "Rules", "value": ", ".join(sorted({h["rule"] for h in hits}))},
+                    {"name": "Worst severity", "value": worst},
+                    {"name": "Alerts", "value": str(len(hits))},
+                    {"name": "Events", "value": str(events)},
+                    {"name": "First seen (UTC)", "value": _iso(first)},
+                    {"name": "Last seen (UTC)", "value": _iso(last)}]
+        if ips:
+            metadata.append({"name": "Source IPs", "value": ", ".join(ips[:20])})
+        if users:
+            metadata.append({"name": "Accounts", "value": ", ".join(users[:20])})
+        entry = {"techniqueID": technique, "score": database.SEVERITY_RANK[worst] + 1,
+                 "color": NAVIGATOR_COLORS[worst], "comment": comment, "enabled": True,
+                 "metadata": metadata, "showSubtechniques": False,
+                 "links": [{"label": "MITRE ATT&CK", "url": _technique_ref(technique)["url"]}]}
+        tactics = attack_map.TECHNIQUE_TACTICS.get(technique) or [None]
+        for tactic in tactics:                          # no known tactic: Navigator shows it under all of them
+            techniques.append(dict(entry, tactic=_tactic_shortname(tactic)) if tactic else dict(entry))
+
+    s = database.stats(conn)
+    return {
+        "name": "ARIXA - techniques seen in this case",
+        "versions": dict(NAVIGATOR_VERSIONS),
+        "domain": "enterprise-attack",
+        "description": (f"Built by ARIXA Forensic Timeline on {evidence.now_utc_iso()} from "
+                        f"{s['detections']} rule-based alert(s) over {s['events']} event(s). "
+                        "Score: 1 INFO, 2 WARN, 3 HIGH, 4 CRITICAL. Needs an analyst's review."),
+        "sorting": 3,                                    # highest score first
+        "layout": {"layout": "side", "aggregateFunction": "max", "showID": True, "showName": True,
+                   "showAggregateScores": False, "countUnscored": False,
+                   "expandedSubtechniques": "annotated"},
+        "hideDisabled": False,
+        "techniques": techniques,
+        "gradient": {"colors": [NAVIGATOR_COLORS["INFO"], NAVIGATOR_COLORS["CRITICAL"]],
+                     "minValue": 1, "maxValue": 4},
+        "legendItems": [{"label": sev, "color": NAVIGATOR_COLORS[sev]} for sev in database.SEVERITIES],
+        "metadata": [{"name": "Tool", "value": "ARIXA Forensic Timeline (AIORI-3, PS-013)"},
+                     {"name": "Generated (UTC)", "value": evidence.now_utc_iso()}],
+        "links": [],
+        "showTacticRowBackground": True,
+        "tacticRowBackground": "#dddddd",
+        "selectTechniquesAcrossTactics": True,
+        "selectSubtechniquesWithParent": False,
+        "selectVisibleTechniques": False,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Everything at once
 # ---------------------------------------------------------------------------
 def build_all(conn) -> dict:
-    """{file name: bytes} for the three exports."""
+    """{file name: bytes} for every export."""
     ts, l2t = io.StringIO(), io.StringIO()
     timesketch_jsonl(conn, ts)
     l2t_csv(conn, l2t)
     return {FILES["timesketch"]: ts.getvalue().encode("utf-8"),
             FILES["l2t"]: l2t.getvalue().encode("utf-8"),
-            FILES["stix"]: json.dumps(stix_bundle(conn), indent=2).encode("utf-8")}
+            FILES["stix"]: json.dumps(stix_bundle(conn), indent=2).encode("utf-8"),
+            FILES["navigator"]: json.dumps(navigator_layer(conn), indent=2).encode("utf-8")}
 
 
 def write_all(conn, folder) -> dict:
-    """Write the three exports into `folder`, log them in the chain of custody, return {name: path}."""
+    """Write every export into `folder`, log them in the chain of custody, return {name: path}."""
     folder.mkdir(parents=True, exist_ok=True)
     written = {}
     for name, data in build_all(conn).items():

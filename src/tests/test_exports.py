@@ -87,3 +87,49 @@ def test_case_bundle_contains_the_exports(conn):
     names = set(z.namelist())
     assert {"exports/" + n for n in exports.FILES.values()} <= names
     assert json.loads(z.read("exports/iocs_stix2.json"))["type"] == "bundle"
+
+
+def test_navigator_layer_is_v4_5_and_lists_every_technique(conn):
+    layer = exports.navigator_layer(conn)
+    assert layer["versions"]["layer"] == "4.5"
+    assert layer["domain"] == "enterprise-attack"
+    seen = {d["mitre"] for d in database.get_detections(conn) if d["mitre"]}
+    assert seen and {t["techniqueID"] for t in layer["techniques"]} == seen
+    for t in layer["techniques"]:
+        assert 1 <= t["score"] <= 4
+        assert re.fullmatch(r"#[0-9a-f]{6}", t["color"])
+        assert re.fullmatch(r"T\d{4}(\.\d{3})?", t["techniqueID"])
+        assert "tactic" not in t or re.fullmatch(r"[a-z-]+", t["tactic"])
+    # the worst severity decides the score
+    worst = {}
+    for d in database.get_detections(conn):
+        if d["mitre"]:
+            worst[d["mitre"]] = max(worst.get(d["mitre"], 0), database.SEVERITY_RANK[d["severity"]])
+    assert all(t["score"] == worst[t["techniqueID"]] + 1 for t in layer["techniques"])
+    json.dumps(layer)                                     # serialisable as it is
+
+
+def test_report_follows_the_nist_800_61r3_sections(conn):
+    md = report.build_markdown(conn)
+    headings = [line[3:] for line in md.splitlines() if line.startswith("## ")]
+    assert headings == [report.section(key) for key, _ in report.SECTIONS]
+    assert md.startswith("# NIST SP 800-61r3 Incident Report")
+    html_text = report.build_html(conn)
+    positions = [html_text.index(f'section-num">{i}</span>') for i in range(1, len(report.SECTIONS) + 1)]
+    assert positions == sorted(positions)
+    assert "Indicators of Compromise" in html_text and "Containment" in html_text
+
+
+def test_iocs_and_response_actions_come_from_the_detections(conn):
+    detections = database.get_detections(conn)
+    iocs = report.indicators(detections)
+    ips = {d["source_ip"] for d in detections if d["source_ip"]}
+    assert {r["value"] for r in iocs if r["type"].endswith("-addr")} == ips
+    actions = report.response_actions(detections)
+    phases = [a["phase"] for a in actions]
+    assert phases == sorted(phases, key=report.PHASES.index)
+    brute = [d for d in detections if d["rule"] == "R1-brute-force"]
+    if brute:
+        block = next(a for a in actions if a["action"].startswith("Block the source IP at the firewall"))
+        assert brute[0]["source_ip"] in block["targets"]
+    assert report.response_actions([]) == [] and report.indicators([]) == []

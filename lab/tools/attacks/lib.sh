@@ -79,4 +79,15 @@ break_in() {
         say "ssh $CREDS_USER@$1 -> failed"
     fi
 }
+
+# The internal servers (app01, dc01, files01, ws01, db01) sit on the corporate LAN and cannot
+# be reached from outside. hop() runs a command on one of them the way a real intruder would:
+# through the bastion jump host, using the password stolen earlier. $1 = host, rest = command.
+hop() {
+    h=$1; shift
+    ssh_try bastion "$CREDS_USER" "$CREDS_PASS" \
+        "sshpass -p $CREDS_PASS ssh $SSHOPT $CREDS_USER@$h \"$*\"" >/dev/null 2>&1
+    say "bastion -> $h: $*"
+    nap
+}
 done_attack() { echo "DONE $*"; }

@@ -70,11 +70,12 @@
 
       {% if recent_uploads %}
       <h3>Recently uploaded</h3>
-      <ul class="recent">
+      <ul class="recent" data-recent>
         {% for u in recent_uploads %}
-        <li><span class="r-name">{{ u.label }}</span><span class="r-meta">{{ u.size|filesizeformat }} &middot; {{ u.when }}</span></li>
+        <li{% if forloop.counter > 3 %} class="r-more" hidden{% endif %}><span class="r-name" title="{{ u.label }}">{{ u.short }}</span><span class="r-meta">{{ u.size|filesizeformat }} &middot; {{ u.when }}</span></li>
         {% endfor %}
       </ul>
+      {% if recent_uploads|length > 3 %}<button type="button" class="r-toggle" data-recent-toggle data-more="{{ recent_uploads|length|add:'-3' }}">Show {{ recent_uploads|length|add:'-3' }} more</button>{% endif %}
       {% endif %}
 
       <a href="/" class="btn btn-secondary btn-full start-open">Open case dashboard &#8594;</a>
@@ -84,15 +85,15 @@
     <section class="card start-card start-live" aria-labelledby="live-h">
       <div class="start-icon">&#128225;</div>
       <h2 id="live-h">Connect CI/CD pipeline</h2>
-      <p class="start-note">Turn on live ARIXA. Servers, build pipelines or the Docker lab stream their logs as they are written;
+      <p class="start-note">Turn on live ARIXA. Servers and build pipelines stream their logs as they are written;
         each batch is sealed, parsed to UTC and checked by the rules within seconds.</p>
       <a href="/?live=1" class="btn btn-primary btn-full">&#9679; Go live{% if streaming_now %} &middot; {{ streaming_now }} streaming now{% endif %}</a>
 
       <h3>Recently used</h3>
       {% if recent_live %}
-      <ul class="recent">
+      <ul class="recent" data-recent>
         {% for s in recent_live %}
-        <li>
+        <li{% if forloop.counter > 3 %} class="r-more" hidden{% endif %}>
           <a href="/" class="r-link">
             <span class="r-name">{% if s.streaming %}<i class="r-dot on"></i>{% else %}<i class="r-dot"></i>{% endif %}{{ s.source }}</span>
             <span class="r-meta">{{ s.timezone }}{% if s.skew_seconds %} &middot; clock fix {{ s.skew_seconds }} s{% endif %} &middot; {{ s.lines }} lines &middot; {{ s.ago }}</span>
@@ -100,11 +101,11 @@
         </li>
         {% endfor %}
       </ul>
+      {% if recent_live|length > 3 %}<button type="button" class="r-toggle" data-recent-toggle data-more="{{ recent_live|length|add:'-3' }}">Show {{ recent_live|length|add:'-3' }} more</button>{% endif %}
       {% else %}
-      <p class="start-note">Nothing connected yet. Go live, then start the lab or point an agent at this ARIXA.</p>
+      <p class="start-note">Nothing connected yet. Go live, then point a log agent at this ARIXA.</p>
       {% endif %}
 
-      <a href="/live/" class="start-lab-link">&#9879; Open the Docker attack lab &#8594;</a>
     </section>
   </div>
 </main>
