@@ -72,6 +72,10 @@ ATTACKS = {
                 "detect": ["R11-rare-web-request", "R10-web-server-shell", "R13-new-outbound"],
                 "blurb": "One normal-looking POST exploits an unknown bug. No signature matches; caught by "
                          "what happens next: the web server runs a shell, then calls out."},
+    "aipoison": {"title": "AI log poisoning", "target": "web01", "mitre": "T1698",
+                 "script": "aipoison.sh", "steps": 4, "detect": ["R14-planted-ai-text"],
+                 "blurb": "Breaks in, then hides notes for an AI in web requests to talk the AI summary out "
+                          "of reporting it. ARIXA flags the notes and keeps them away from its AI."},
     "full": {"title": "Full attack chain", "target": "all", "mitre": "multiple", "script": "full.sh",
              "steps": 6,
              "detect": ["R3-web-scan", "R5-sqli", "R5-webshell", "R1-brute-force",
@@ -129,7 +133,16 @@ ACTIONS = {
     "up": ["compose", "-p", PROJECT, "-f", str(COMPOSE), "up", "-d", "--build"],
     "down": ["compose", "-p", PROJECT, "-f", str(COMPOSE), "down", "-v", "--remove-orphans"],
     "ps": ["compose", "-p", PROJECT, "-f", str(COMPOSE), "ps", "-a", "--format", "json"],
+    # Rebuild only the attacker (new or changed attack scripts); the servers keep running.
+    "rebuild-attacker": ["compose", "-p", PROJECT, "-f", str(COMPOSE), "up", "-d", "--build", "--no-deps",
+                         "attacker"],
 }
+
+
+def _script_missing(code: int, lines: list) -> bool:
+    """True if docker could not find the attack script in the attacker container (an image built
+    before that attack was added), as opposed to the attack itself failing."""
+    return code != 0 and any("no such file" in l.lower() and "/lab/attacks/" in l for l in lines)
 
 
 def _attack_args(script: str, level: str) -> list[str]:
@@ -203,7 +216,7 @@ def speed(can_read: bool = True) -> float | None:
 _job = {"action": None, "running": False, "started": None, "finished": None, "ok": None, "output": []}
 _ATTACK_BLANK = {"running": False, "step": 0, "label": "", "started": None, "finished": None,
                  "lines": [], "name": None, "level": None, "title": "", "mitre": "", "target": "",
-                 "steps": 0, "detect": []}
+                 "steps": 0, "detect": [], "error": ""}
 _attack = dict(_ATTACK_BLANK)
 _lock = threading.Lock()
 
@@ -297,10 +310,26 @@ def start_attack(name: str = DEFAULT_ATTACK, level: str = "normal") -> dict:
     def work():
         try:
             code = _run(_attack_args(spec["script"], level), 300, on_line)
-            if code != 0 and _attack["step"] <= steps:
+            if _script_missing(code, _attack["lines"]):
+                # The attacker container predates this attack: rebuild it once, then run again.
+                _attack["label"] = "updating the attacker container with the new attack (about a minute)"
+                build = []
+                if _run(ACTIONS["rebuild-attacker"], 600, build.append) != 0:
+                    _attack["lines"].extend(build[-5:])
+                    _attack["error"] = ("Could not update the attacker container. Press Stop, then Start lab, "
+                                        "and run the attack again.")
+                    code = None
+                else:
+                    _attack["lines"].clear()
+                    code = _run(_attack_args(spec["script"], level), 300, on_line)
+            if code and _attack["step"] <= steps:
                 _attack["label"] = f"stopped (exit code {code})"
+                if not _attack["error"]:
+                    _attack["error"] = (f"The attack stopped early (exit code {code}), so there was nothing "
+                                        "for ARIXA to flag. Check the lab is running and try again.")
         except Exception as exc:
             _attack["label"] = f"{type(exc).__name__}: {exc}"
+            _attack["error"] = f"The attack could not run: {exc}"
         _attack["lines"] = _attack["lines"][-100:]
         _attack.update(running=False, finished=time.time())
 

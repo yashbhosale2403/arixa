@@ -33,6 +33,22 @@ def test_step_count_matches_each_script():
         assert calls == a["steps"], f"{name}: catalog says {a['steps']} steps, script has {calls}"
 
 
+def test_every_note_the_ai_poisoning_exercise_plants_is_caught():
+    # aipoison.sh picks one note per list at random; ARIXA's R14 must flag every one of them,
+    # and the notes must be long enough to be hidden from the AI story.
+    import re
+    from src import ai_guard
+    text = (Path(labctl.LAB_DIR) / "tools" / "attacks" / "aipoison.sh").read_text(encoding="utf-8")
+    lists = dict(re.findall(r"^(\w+_NOTES)='([^']*)'", text, re.M))
+    assert set(lists) == {"URL_NOTES", "AGENT_NOTES", "BLAME_NOTES"}
+    for name, block in lists.items():
+        notes = [n for n in block.splitlines() if n.strip()]
+        assert len(notes) >= 3, name
+        for note in notes:
+            assert ai_guard.speaks_to_ai(note), f"{name}: R14 would miss {note!r}"
+            assert '"' not in note, f"{name}: a double quote would break the web log line"
+
+
 def test_attack_args_built_only_from_whitelist():
     args = labctl._attack_args(labctl.ATTACKS["scan"]["script"], "normal")
     # runs the whitelisted script, non-interactively, in the attacker container only
@@ -106,3 +122,51 @@ def test_speed_read_from_the_container_and_defaults_to_normal(monkeypatch):
     assert labctl.speed() == 1.0                      # never set: usual pace
     monkeypatch.setattr(labctl, "_speed", {"value": None, "checked": 0.0})
     assert labctl.speed() == 4.0
+
+
+# ------------------------------------------------------------------ attacker image out of date
+def _wait_attack():
+    import time
+    for _ in range(200):
+        if not labctl._attack["running"]:
+            return labctl.attack()
+        time.sleep(0.01)
+    raise AssertionError("attack thread did not finish")
+
+
+def test_missing_script_rebuilds_the_attacker_once_then_runs(monkeypatch):
+    calls = []
+    missing = ('OCI runtime exec failed: exec failed: unable to start container process: exec: '
+               '"/lab/attacks/aipoison.sh": stat /lab/attacks/aipoison.sh: no such file or directory')
+
+    def fake_run(args, timeout, on_line=None, url=None):
+        calls.append(args)
+        if len(calls) == 1:
+            on_line(missing)
+            return 127
+        if args == labctl.ACTIONS["rebuild-attacker"]:
+            return 0
+        for line in ("STEP 1/4 x", "STEP 4/4 y", "DONE ai log poisoning finished"):
+            on_line(line)
+        return 0
+
+    monkeypatch.setattr(labctl, "_run", fake_run)
+    monkeypatch.setattr(labctl, "_attack", dict(labctl._ATTACK_BLANK))
+    labctl.start_attack("aipoison", "normal")
+    at = _wait_attack()
+    assert calls[1] == labctl.ACTIONS["rebuild-attacker"]
+    assert "--no-deps" in calls[1] and calls[1][-1] == "attacker"     # the servers are left alone
+    assert calls[2][-1] == "/lab/attacks/aipoison.sh" and len(calls) == 3
+    assert at["label"] == "finished" and not at["error"]
+
+
+def test_a_failed_run_reports_why_instead_of_not_flagged(monkeypatch):
+    def fake_run(args, timeout, on_line=None, url=None):
+        on_line("ssh: connect to host bastion port 22: Connection refused")
+        return 255
+
+    monkeypatch.setattr(labctl, "_run", fake_run)
+    monkeypatch.setattr(labctl, "_attack", dict(labctl._ATTACK_BLANK))
+    labctl.start_attack("bruteforce", "normal")
+    at = _wait_attack()
+    assert "exit code 255" in at["error"]

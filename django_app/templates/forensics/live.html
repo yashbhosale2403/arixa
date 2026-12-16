@@ -73,6 +73,7 @@
       </div>
     </div>
     <div class="live-servers" id="servers"></div>
+    <div class="machine-detail" id="machine-detail" hidden aria-live="polite"></div>
 
     <div class="attack-menu-wrap" id="attack-menu-wrap" style="display:none">
       <div class="attack-menu-head">
@@ -97,7 +98,8 @@
       <div class="chain-hero" id="chain-hero">
         <div class="chain-top">
           <div class="chain-text"><b>Full attack chain</b>
-            <span>The whole intrusion in one click: six stages across the lab, one after another. Watch it build on the timeline.</span></div>
+            <span>The whole intrusion in one click: six stages across the lab, one after another. Watch it build on the timeline.</span>
+            <button type="button" class="atk-how" data-atk-info="full" aria-haspopup="dialog">&#9432; Click to see more info</button></div>
           <button type="button" class="btn btn-danger" data-attack="full" id="chain-run">&#9889; Run full attack chain</button>
         </div>
         <ol class="chain-steps" id="chain-steps" aria-label="Attack chain stages">
@@ -188,6 +190,7 @@
 </main>
 
 <div id="tip" class="lane-tip" role="tooltip" style="display:none"></div>
+<script src="{% static 'js/attack-guide.js' %}?v={{ asset_v }}"></script>
 <script src="{% static 'js/live.js' %}?v={{ asset_v }}"></script>
 </body>
 </html>

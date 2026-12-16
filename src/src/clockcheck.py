@@ -278,3 +278,153 @@ def summary_line(f: dict) -> str:
                 f"({f['kind']}, {f['confidence']} confidence)")
     return (f"{f['source']}: set skew to {f['suggested_skew']:+d} s (now {f['applied_skew']:+d} s; "
             f"{f['kind']}, {f['confidence']} confidence)")
+
+
+# ---------------------------------------------------------------------------
+# Per-server clock status and "order not proven"
+# ---------------------------------------------------------------------------
+# How far a server's times may still be off, in seconds, after what the evidence shows.
+CONFIDENCE_SECONDS = {"high": TOLERANCE, "medium": 10.0, "low": 30.0}
+# A clock that nothing in the logs checks: allow 5 minutes, the clock difference Kerberos and Active
+# Directory accept by default. Unsynced machines are often off by more; this is the cautious minimum.
+UNCHECKED_SECONDS = 300.0
+ORDER_FLAG_LIMIT = 200          # pairs listed in full; the count covers all of them
+
+OWN_STEP = "its own events on another server"
+HOW_FOUND = {"sync": "clock-sync line in its own log", "pair": "records shared with another log"}
+
+
+def _best(findings: list):
+    """The strongest finding for one source: a sync line before a shared-record match, then confidence."""
+    rank = {"high": 0, "medium": 1, "low": 2}
+    return min(findings, key=lambda f: (f["kind"] != "sync", rank.get(f["confidence"], 3)))
+
+
+def _uncertainty(f) -> float:
+    """Seconds this source's times may be off by, given its best finding (None = never checked)."""
+    if f is None:
+        return UNCHECKED_SECONDS
+    base = CONFIDENCE_SECONDS.get(f["confidence"], CONFIDENCE_SECONDS["low"])
+    if f["kind"] == "pair":
+        base = max(base, 2 * float(f.get("spread") or 0))
+    # A measured error that has not been applied yet is still in every time this source wrote.
+    return base + abs(f["suggested_skew"] - f["applied_skew"])
+
+
+def server_status(conn, settings: dict, findings: list | None = None) -> list[dict]:
+    """
+    One row for EVERY source in the timeline, checked or not:
+      checked      True when a sync line or shared records measured its clock
+      how          "sync" / "pair" / None, and how_text in plain words
+      error        the measured clock error in seconds (+ = clock was slow), None if unchecked
+      applied      the skew the source is parsed with now
+      state        "ok" (fix applied), "fix" (evidence says change the skew), "unchecked"
+      confidence   high / medium / low / none
+      uncertainty  +/- seconds its times may still be off
+    """
+    if findings is None:
+        findings = check(conn, settings)
+    by_source = defaultdict(list)
+    for f in findings:
+        by_source[f["source"]].append(f)
+    rows = []
+    for r in conn.execute("SELECT source_file, COUNT(*) AS n, MIN(timestamp_utc) AS first, "
+                          "MAX(timestamp_utc) AS last FROM timeline_events GROUP BY source_file "
+                          "ORDER BY source_file"):
+        source = r["source_file"]
+        cfg = settings.get(source) or {}
+        f = _best(by_source[source]) if by_source.get(source) else None
+        row = {"source": source, "host": cfg.get("host") or "", "events": r["n"],
+               "applied": cfg.get("skew_seconds", 0) or 0, "timezone": cfg.get("timezone") or "",
+               "checked": f is not None, "how": f["kind"] if f else None,
+               "how_text": HOW_FOUND[f["kind"]] if f else "no clock evidence in this log",
+               "error": f["suggested_skew"] if f else None,
+               "confidence": f["confidence"] if f else "none",
+               "state": "unchecked" if f is None else ("ok" if f["status"] == "consistent" else "fix"),
+               "uncertainty": round(_uncertainty(f), 1),
+               "explain": f["explain"] if f else
+               (f"Nothing in this log shows whether its clock was right, so its times may be off by "
+                f"+/-{UNCHECKED_SECONDS / 60:g} min or more."),
+               "evidence": (f["evidence"][:1] if f else []),
+               "reference": f.get("reference") if f else None}
+        rows.append(row)
+    return rows
+
+
+def _short(source: str) -> str:
+    return source.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def order_flags(conn, status: list[dict], detections: list | None = None) -> dict:
+    """
+    Pairs of attack events whose order the clocks cannot prove.
+
+    Two events from DIFFERENT sources are "order not proven" when the time between them is smaller
+    than the two clocks' uncertainties added together: within that margin either could really have
+    come first. Events from one source keep their order (one clock, one sequence). Only events
+    behind detections are compared, because those are the steps an analyst reads as a story.
+
+    Returns {"pairs": [...], "count": n, "events": {event_id: note}, "steps": {detection_id: note}}.
+    """
+    if detections is None:
+        detections = database.get_detections(conn)
+    unc = {s["source"]: s["uncertainty"] for s in status}
+    checked = {s["source"]: s["checked"] for s in status}
+    det_of = defaultdict(list)
+    for d in detections:
+        for i in d["event_ids"]:
+            det_of[i].append(d)
+    if not det_of:
+        return {"pairs": [], "count": 0, "events": {}, "steps": {}}
+    ids = sorted(det_of)
+    rows = []
+    for start in range(0, len(ids), 900):                      # SQLite's limit on ? per query
+        chunk = ids[start:start + 900]
+        rows += conn.execute(f"SELECT id, timestamp_utc, source_file, event_summary FROM timeline_events WHERE id IN "
+                             f"({','.join('?' * len(chunk))})", chunk).fetchall()
+    events = sorted(((normalize.from_iso(r["timestamp_utc"]), r["id"], r["source_file"]) for r in rows))
+    summary = {r["id"]: r["event_summary"] for r in rows}
+
+    pairs, count, event_notes, step_notes = [], 0, {}, {}
+    last_by_source = {}                                         # source -> (time, id) of its latest event
+    for t, eid, src in events:
+        for other, (t0, oid) in last_by_source.items():
+            if other == src:
+                continue
+            gap = (t - t0).total_seconds()
+            margin = unc.get(src, UNCHECKED_SECONDS) + unc.get(other, UNCHECKED_SECONDS)
+            if gap >= margin:
+                continue
+            count += 1
+            unchecked = [s for s in (other, src) if not checked.get(s)]
+            why = (f"{gap:.0f} s apart on two different clocks ({_short(other)} +/-{unc.get(other, 0):g} s, "
+                   f"{_short(src)} +/-{unc.get(src, 0):g} s): either could have happened first.")
+            if unchecked:
+                why += f" Clock never checked: {', '.join(_short(s) for s in unchecked)}."
+            first_d, second_d = det_of[oid][0], det_of[eid][0]
+            pair = {"first_id": oid, "second_id": eid, "first_source": other, "second_source": src,
+                    "first_time": t0.strftime("%Y-%m-%dT%H:%M:%SZ"), "second_time": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "gap": round(gap, 1), "margin": round(margin, 1),
+                    "first_step": first_d["title"], "second_step": second_d["title"],
+                    "first_event": summary.get(oid) or "", "second_event": summary.get(eid) or "",
+                    "first_server": _short(other), "second_server": _short(src),
+                    "first_rule": first_d["rule"], "second_rule": second_d["rule"],
+                    "unchecked": unchecked, "why": why}
+            if len(pairs) < ORDER_FLAG_LIMIT:
+                pairs.append(pair)
+            for a, b in ((oid, eid), (eid, oid)):
+                event_notes.setdefault(a, {"other": b, "gap": pair["gap"], "margin": pair["margin"], "why": why})
+            note = {"gap": pair["gap"], "margin": pair["margin"], "why": why}
+            for da in det_of[oid]:
+                for db in det_of[eid]:
+                    if da.get("id") == db.get("id"):
+                        # One step whose own events sit on two clocks (lateral movement): this note wins.
+                        step_notes[da.get("id")] = {**note, "other": OWN_STEP, "own": True,
+                                                    "servers": [_short(other), _short(src)]}
+                        continue
+                    step_notes.setdefault(da.get("id"), {**note, "other": db["title"], "own": False,
+                                                         "servers": [_short(src)]})
+                    step_notes.setdefault(db.get("id"), {**note, "other": da["title"], "own": False,
+                                                         "servers": [_short(other)]})
+        last_by_source[src] = (t, eid)
+    return {"pairs": pairs, "count": count, "events": event_notes, "steps": step_notes}

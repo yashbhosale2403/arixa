@@ -112,7 +112,7 @@ def test_windows_sample_raises_the_expected_alerts(case):
     assert summary["gaps"] == 0
     rules = {d["rule"] for d in database.get_detections(database.connect())}
     assert {"R1-brute-force", "R2-successful-brute-force", "R8-T1136.001", "R8-T1098",
-            "R8-T1003.002", "R8-T1490", "R8-T1059.001", "R8-T1070.001"} <= rules
+            "R8-T1003.002", "R8-T1490", "R8-T1059.001", "R8-T1685.005"} <= rules
 
 
 def test_windows_commands_map_to_techniques():
@@ -124,7 +124,7 @@ def test_windows_commands_map_to_techniques():
     assert technique(r"reg save HKLM\SAM C:\x.save") == "T1003.002"
     assert technique("vssadmin.exe Delete Shadows /all /quiet") == "T1490"
     assert technique("powershell -nop -enc SQBFAFgA") == "T1059.001"
-    assert technique("wevtutil cl Security") == "T1070.001"
+    assert technique("wevtutil cl Security") == "T1685.005"
     assert technique("net user alice") is None               # reading accounts is not creating one
     assert technique("notepad.exe report.txt") is None
 

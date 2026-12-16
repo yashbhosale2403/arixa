@@ -54,7 +54,7 @@ TECHNIQUE_NAMES = {
     "T1003.001": "OS Credential Dumping: LSASS Memory",
     "T1003.002": "OS Credential Dumping: Security Account Manager",
     "T1003.008": "OS Credential Dumping: /etc/passwd and /etc/shadow",
-    "T1070.001": "Indicator Removal: Clear Windows Event Logs",
+    "T1685.005": "Disable or Modify Tools: Clear Windows Event Logs",
     "T1021.004": "Remote Services: SSH",
     "T1005": "Data from Local System",
     "T1490": "Inhibit System Recovery",

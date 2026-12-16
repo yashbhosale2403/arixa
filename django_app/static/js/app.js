@@ -91,6 +91,13 @@ document.addEventListener("DOMContentLoaded", () => {
   } catch (_) { tacticTechniques = {}; }
   const followOn = () => !!(followBox && followBox.checked);
 
+  // "2026-12-16" -> "16 Dec 2026"
+  function prettyDay(d) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || "");
+    if (!m) return d || "";
+    return `${+m[3]} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+m[2] - 1]} ${m[1]}`;
+  }
+
   // "2026-12-14T17:31" (datetime-local, read as UTC) -> "2026-12-14T17:31:00Z"
   function utcParam(v, endOfMinute) {
     if (!v) return "";
@@ -108,6 +115,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   let activeSeverities = [];
+  let dayFilter = "";                  // "2026-12-16": the calendar above the chart shows one UTC day
   let detectionFilter = null;          // {ids: [detection ids], label}: set from the ATT&CK views
 
   // Apply live filters across Timeline, Detections, and Overview
@@ -137,7 +145,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const rows = document.querySelectorAll(".detection-table-row");
     let visibleCount = 0;
     rows.forEach(row => {
-      const text = row.textContent.toLowerCase();
+      const text = (row.textContent + " " + (row.dataset.rule || "")).toLowerCase();   // full rule id stays searchable
       let match = true;
 
       // Severity check
@@ -232,7 +240,14 @@ document.addEventListener("DOMContentLoaded", () => {
   if (userSelect) userSelect.addEventListener("change", () => applyLiveFilters(true));
   if (sourceSelect) sourceSelect.addEventListener("change", () => applyLiveFilters(true));
   [fromInput, toInput, etypeSelect, httpSelect, tacticSelect, ruleSelect].forEach(el => {
-    if (el) el.addEventListener("change", () => applyLiveFilters(true));
+    if (el) el.addEventListener("change", () => {
+      // a typed From/To range replaces the calendar day
+      if ((el === fromInput || el === toInput) && el.value && dayFilter) {
+        dayFilter = "";
+        if (window.paintDayButton) window.paintDayButton();
+      }
+      applyLiveFilters(true);
+    });
   });
   function setWindow(min) {
     windowMin = min || "";
@@ -240,6 +255,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   winPills.forEach(pill => pill.addEventListener("click", () => {
     setWindow(pill.dataset.min);
+    if (dayFilter) { dayFilter = ""; if (window.paintDayButton) window.paintDayButton(); }
     applyLiveFilters(true);
   }));
   if (followBox) followBox.addEventListener("change", () => {
@@ -279,6 +295,9 @@ document.addEventListener("DOMContentLoaded", () => {
       ruleSelect.value = "";
     } else if (type === "win") {
       setWindow("");
+    } else if (type === "day") {
+      dayFilter = "";
+      if (window.paintDayButton) window.paintDayButton();
     } else if (type === "sev") {
       if (val) {
         activeSeverities = activeSeverities.filter(s => s !== val);
@@ -301,6 +320,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sourceSelect) sourceSelect.value = "";
     [fromInput, toInput, etypeSelect, httpSelect, tacticSelect, ruleSelect].forEach(el => { if (el) el.value = ""; });
     if (winPills.length) setWindow("");
+    dayFilter = "";
+    if (window.paintDayButton) window.paintDayButton();
     activeSeverities = [];
     sevPills.forEach(p => p.classList.remove("active"));
     applyLiveFilters(false);
@@ -324,8 +345,13 @@ document.addEventListener("DOMContentLoaded", () => {
       ["http", httpSelect ? httpSelect.value : "", "http", "\uD83C\uDF10 HTTP", v => v],
       ["tactic", tacticSelect ? tacticSelect.value : "", "tactic", "\uD83C\uDFAF Tactic", v => v],
       ["rule", ruleSelect ? ruleSelect.value : "", "rule", "\u2699 Rule", v => v],
+      ["day", dayFilter, "day", "\uD83D\uDCC5 Day", v => prettyDay(v) + " (UTC)"],
     ].filter(x => x[1]);
-    extra.forEach(([key, val]) => params.set(key, val));
+    extra.forEach(([key, val]) => { if (key !== "day") params.set(key, val); });
+    if (dayFilter) {                                   // one whole UTC day; wins over a From/To range
+      params.set("start", `${dayFilter}T00:00:00Z`);
+      params.set("end", `${dayFilter}T23:59:59Z`);
+    }
 
     // Update filter chip count
     let filterCount = 0;
@@ -486,6 +512,14 @@ document.addEventListener("DOMContentLoaded", () => {
   let chartBucket = LIVE_DASH ? 1 : 10;
   let tlObserver = null;
 
+  // "Order not proven": the clocks cannot say whether this came before or after a nearby event on another server.
+  function orderBadge(note) {
+    if (!note) return "";
+    return `<div><span class="clk-badge" title="${escapeHtml(note.why || "")}">&#9888; order not proven</span>
+            <span class="clk-badge-why">${note.gap} s from an event on another server, clocks may differ by &plusmn;${note.margin} s</span></div>`;
+  }
+  window.orderBadge = orderBadge;
+
   function tlRowHtml(e) {
     const sevClass = `sev-${(e.severity || "info").toLowerCase()}`;
     const rowClass = `table-row-${(e.severity || "info").toLowerCase()}`;
@@ -513,7 +547,7 @@ document.addEventListener("DOMContentLoaded", () => {
               </td>
               <td class="cell-ip">${e.source_ip || "-"}</td>
               <td class="cell-user">${e.username || "-"}</td>
-              <td style="font-size:0.83rem;line-height:1.45;word-break:break-word">${escapeHtml(e.event_summary || e.raw_log || "")}</td>
+              <td style="font-size:0.83rem;line-height:1.45;word-break:break-word">${escapeHtml(e.event_summary || e.raw_log || "")}${orderBadge(e.order_note)}</td>
             </tr>`;
   }
 
@@ -717,11 +751,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const canvas = document.getElementById("timeline-chart");
     if (!canvas || !window.Chart) return;
 
+    const pin = document.getElementById("tl-chart-yaxis");
     if (!buckets || buckets.length === 0) {
       canvas.style.display = "none";
+      if (pin) pin.hidden = true;
       return;
     }
     canvas.style.display = "block";
+    noteCaseDays(buckets);
 
     // Two-line labels, "15 Dec" over "04:30", flat (no tilt). The year only when the case spans years.
     const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -761,7 +798,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const ctx = canvas.getContext("2d");
     window.timelineChart = new Chart(ctx, {
       type: "bar",
-      plugins: [nowMarker],
+      plugins: [nowMarker, frozenYAxis],
       data: {
         labels: labels,
         datasets: [
@@ -834,6 +871,49 @@ document.addEventListener("DOMContentLoaded", () => {
     fetchTimelineEvents(true);
   }));
 
+  // Calendar button: show one UTC day in the chart and the event table (a removable filter chip).
+  const calBox = document.getElementById("tl-cal");
+  const calBtn = document.getElementById("tl-cal-btn");
+  const calInput = document.getElementById("tl-cal-input");
+  const calClear = document.getElementById("tl-cal-clear");
+  const calLabel = document.getElementById("tl-cal-label");
+  function paintDayButton() {
+    if (!calBox) return;
+    const on = !!dayFilter;
+    calBox.classList.toggle("active", on);
+    if (calLabel) calLabel.textContent = on ? prettyDay(dayFilter) : "Date";
+    if (calClear) calClear.hidden = !on;
+    if (calBtn) calBtn.setAttribute("aria-pressed", String(on));
+    if (calInput) calInput.value = dayFilter || calInput.value;
+  }
+  window.paintDayButton = paintDayButton;
+  // The picker only offers the days this case covers (learned from the unfiltered chart).
+  function noteCaseDays(buckets) {
+    if (!calInput || !buckets || !buckets.length) return;
+    const p = new URLSearchParams(tl.params);
+    if (p.get("start") || p.get("end") || p.get("last")) return;
+    const first = (buckets[0].time || "").slice(0, 10), last = (buckets[buckets.length - 1].time || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(first)) calInput.min = first;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(last)) { calInput.max = last; if (!dayFilter) calInput.value = last; }
+  }
+  if (calBtn && calInput) {
+    calBtn.addEventListener("click", () => {
+      if (dayFilter) calInput.value = dayFilter;
+      try { calInput.showPicker(); } catch (_) { calInput.focus(); calInput.click(); }
+    });
+    calInput.addEventListener("change", () => {
+      if (!calInput.value) return;
+      dayFilter = calInput.value;
+      if (fromInput) fromInput.value = "";            // the day replaces an older From/To range
+      if (toInput) toInput.value = "";
+      if (winPills.length) setWindow("");             // and the "last N minutes" window
+      paintDayButton();
+      applyLiveFilters(false);
+    });
+  }
+  if (calClear) calClear.addEventListener("click", () => window.removeFilter("day"));
+  paintDayButton();
+
   // Live: a dashed "now" marker on the bar that holds the current time.
   const nowMarker = {
     id: "arixaNow",
@@ -862,6 +942,32 @@ document.addEventListener("DOMContentLoaded", () => {
       ctx.fillStyle = "#fff";
       ctx.fillText("now", lx, chartArea.top + 10.5);
       ctx.restore();
+    },
+  };
+  // The bars scroll sideways but the count axis (0, 50, 100 ...) stays put: after the axes are
+  // drawn (and before the tooltip), the axis strip of the chart is copied onto a small canvas
+  // pinned over the left edge of the scroll box, so the bars slide underneath it.
+  const frozenYAxis = {
+    id: "arixaFrozenY",
+    afterDatasetsDraw(chart) {
+      const pin = document.getElementById("tl-chart-yaxis");
+      const left = document.getElementById("tl-chart-left");
+      if (!pin || !chart.chartArea) return;
+      const w = Math.ceil(chart.chartArea.left) + 1;
+      const r = chart.currentDevicePixelRatio || window.devicePixelRatio || 1;
+      const src = chart.canvas;
+      const h = Math.ceil(chart.chartArea.bottom) + 6;   // the axis only: the time labels below keep scrolling
+      const pw = Math.round(w * r), ph = Math.min(src.height, Math.round(h * r));
+      if (pin.width !== pw || pin.height !== ph) { pin.width = pw; pin.height = ph; }
+      pin.style.width = w + "px";
+      pin.style.height = (ph / r) + "px";
+      const c = pin.getContext("2d");
+      c.clearRect(0, 0, pw, ph);
+      c.fillStyle = getComputedStyle(pin).backgroundColor || "#fff";
+      c.fillRect(0, 0, pw, ph);
+      c.drawImage(src, 0, 0, pw, ph, 0, 0, pw, ph);
+      pin.hidden = false;
+      if (left) left.style.left = (w - 4) + "px";   // the "earlier" arrow sits just right of the axis
     },
   };
   function sizeChartScroll(n) {
@@ -1198,36 +1304,36 @@ document.addEventListener("DOMContentLoaded", () => {
           <div class="time-origin-card">
             <div style="display:flex;justify-content:space-between;align-items:center">
               <span class="section" style="margin:0;color:var(--text);font-weight:700">Forensic Timestamps</span>
-              <span class="geo-badge">${e.flag || "🌐"} ${escapeHtml(e.country || "Global")}</span>
+              <span class="geo-badge">${e.flag || "🌐"} ${escapeHtml(e.country || e.timezone || "Time zone not recorded")}</span>
             </div>
 
             <div class="time-card-grid">
               <div class="time-box time-utc">
                 <div class="time-lbl"><span>🌐</span> Normalized (UTC)</div>
                 <div class="time-val">${escapeHtml(e.timestamp_utc || "—")}</div>
-                <div class="time-sub" style="font-family:Consolas,monospace;font-size:0.75rem">${escapeHtml(e.formula || "Cross-system timeline aligned")}</div>
+                <div class="time-sub" style="font-family:Consolas,monospace;font-size:0.75rem">${escapeHtml(e.formula || "")}</div>
               </div>
 
               <div class="time-box time-raw">
                 <div class="time-lbl"><span>🕒</span> Raw Local Log Time</div>
                 <div class="time-val">${escapeHtml(e.raw_time || "—")}</div>
-                <div class="time-sub">${escapeHtml(e.offset || "Local system time")}${e.raw_offset_badge ? ` &bull; ${escapeHtml(e.raw_offset_badge)}` : ""}</div>
+                <div class="time-sub">${escapeHtml(e.offset || "")}${e.offset && e.raw_offset_badge ? " &bull; " : ""}${escapeHtml(e.raw_offset_badge || "")}</div>
               </div>
             </div>
 
             <div class="geo-meta-row">
               <div class="geo-meta-item">
-                <div class="geo-meta-label">Collection Location</div>
-                <div class="geo-meta-val">${e.flag || "🌐"} ${escapeHtml(e.location || e.country || "Unknown")}</div>
+                <div class="geo-meta-label" title="The city that names this source's time zone">Location (by time zone)</div>
+                <div class="geo-meta-val">${e.flag || "🌐"} ${escapeHtml(e.location || "Not recorded")}</div>
               </div>
               <div class="geo-meta-item">
                 <div class="geo-meta-label">Configured Timezone</div>
-                <div class="geo-meta-val">${escapeHtml(e.timezone || "UTC")}</div>
+                <div class="geo-meta-val">${escapeHtml(e.timezone || "Not recorded")}</div>
               </div>
               <div class="geo-meta-item">
                 <div class="geo-meta-label">Clock Skew / Drift</div>
                 <div class="geo-meta-val" style="color:${e.skew_text && e.skew_text.startsWith("+") ? "var(--s-warn)" : "var(--ok-fg)"}">
-                  ${escapeHtml(e.skew_text || "0s (Synchronized)")}
+                  ${escapeHtml(e.skew_text || "—")}
                 </div>
               </div>
               <div class="geo-meta-item">
@@ -1245,10 +1351,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
           <div class="kv" style="margin-top:12px">
             <div class="k">Severity</div><div class="v"><span class="sev ${sevClass}">${e.severity}</span></div>
-            <div class="k">Source IP</div><div class="v" style="color:var(--accent);font-weight:600">${e.source_ip || "—"}</div>
-            <div class="k">Username</div><div class="v" style="font-weight:600">${e.username || "—"}</div>
-            <div class="k">Program</div><div class="v">${e.program || "—"}</div>
-            <div class="k">PID</div><div class="v">${e.pid || "—"}</div>
+            <div class="k">Source IP</div><div class="v" style="color:var(--accent);font-weight:600">${escapeHtml(e.source_ip || "—")}</div>
+            <div class="k">Username</div><div class="v" style="font-weight:600">${escapeHtml(e.username || "—")}</div>
+            <div class="k">Program</div><div class="v" title="Only shown when the log line names it">${escapeHtml(e.program || "—")}</div>
+            <div class="k">PID</div><div class="v" title="Only shown when the log line names it">${escapeHtml(e.pid || "—")}</div>
             <div class="k">Source File</div><div class="v" style="font-size:0.75rem">${escapeHtml(e.source_file || "—")}</div>
           </div>
 
@@ -1271,6 +1377,12 @@ document.addEventListener("DOMContentLoaded", () => {
           <div class="raw-log-box">
             <code class="raw-log-code" id="drawer-raw-log-content">${escapeHtml(e.raw_log || "")}</code>
           </div>
+          ${e.decoded_request ? `
+          <div class="raw-log-decoded">
+            <div class="raw-log-decoded-h">Web address, decoded for reading
+              <span title="Web addresses cannot hold spaces or some symbols, so they are sent as %-codes (%20 = space, %3A = colon). The raw line above is kept exactly as written; this is the same address with the codes turned back into text.">&#9432;</span></div>
+            <code>${escapeHtml(e.decoded_request)}</code>
+          </div>` : ""}
 
           <div class="section" style="margin-top:14px">Part of Detections</div>
           ${linkedDetectionsHtml}
@@ -2026,19 +2138,21 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   function updateEvidenceUi(data) {
-    if (!data) return;
+    if (!data || !Array.isArray(data.checks)) return;      // an error answer is not a verification result
     // An empty case (fresh start, or just reset) has nothing to verify: that is "no evidence yet",
-    // never a tamper alarm.
-    const empty = data.empty || (data.total_files === 0 && !(data.checks && data.checks.length));
+    // never a tamper alarm. Only a counted failure is a tamper alarm.
+    const empty = !data.checks.length;
     const tampered = data.tampered_count || 0;
+    if (!empty && !tampered) data.all_ok = true;
 
     // 1. Update Header Chip
     const chipEvidence = document.getElementById("chip-evidence");
     if (chipEvidence) {
       if (empty) {
         chipEvidence.className = "chip";
-        chipEvidence.innerHTML = `&#9675; No evidence yet`;
-        chipEvidence.setAttribute("title", "No evidence files in this case yet");
+        chipEvidence.innerHTML = data.live_unsealed ? `&#9203; Sealing live logs&hellip;` : `&#9675; No evidence yet`;
+        chipEvidence.setAttribute("title", data.live_unsealed
+          ? `Live logs are sealed into evidence every ${data.seal_seconds || 30} seconds` : "No evidence files in this case yet");
       } else if (data.all_ok) {
         chipEvidence.className = "chip ok";
         chipEvidence.innerHTML = `&#10004; ${data.total_files || (data.checks ? data.checks.length : 0)} evidence files intact`;
@@ -2075,7 +2189,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (empty) {
         banner.innerHTML = `
           <div class="note" style="padding:12px 16px;border-radius:8px">
-            No evidence files in this case yet. Add logs (or connect a live server) and every file is hashed and copied here as it arrives.
+            ${data.live_unsealed
+              ? `&#9203; Live logs are arriving. Every ${data.seal_seconds || 30} seconds each server's new lines are sealed into a read-only evidence copy with its SHA-256; the first copies appear here shortly.`
+              : "No evidence files in this case yet. Add logs (or connect a live server) and every file is hashed and copied here as it arrives."}
           </div>
         `;
       } else if (data.all_ok) {
@@ -2196,6 +2312,7 @@ document.addEventListener("DOMContentLoaded", () => {
           btnTamper.disabled = false;
           btnTamper.innerHTML = `&#9888;&#65039; Simulate Tamper (Demo)`;
           updateEvidenceUi(data);
+          if (data.error || !data.success) { showForensicToast(data.error || "Tamper demo failed.", "info"); return; }
           showForensicToast(`Tamper detected! File ${data.tampered_file} modified on disk. Audit alert logged to Chain of Custody.`, "danger");
         })
         .catch(err => {
@@ -2234,7 +2351,16 @@ document.addEventListener("DOMContentLoaded", () => {
           btnRestore.innerHTML = `&#128737;&#65039; Restore Original Evidence`;
         }
         updateEvidenceUi(data);
-        showForensicToast("✔ Pristine evidence restored! All SHA-256 hashes verified intact.", "success");
+        if (data.error) { showForensicToast(data.error, "danger"); return; }
+        if (!data.checks || !data.checks.length) {
+          showForensicToast("No evidence copies yet, so there is nothing to restore.", "info");
+        } else if (data.tampered_count) {
+          showForensicToast(`⚠️ ${data.tampered_count} file(s) could not be restored: no saved copy with the original SHA-256 was found. They stay marked as tampered.`, "danger");
+        } else if ((data.restored || []).length) {
+          showForensicToast(`✔ ${data.restored.length} file(s) restored from the saved original and re-verified. All SHA-256 hashes match.`, "success");
+        } else {
+          showForensicToast("✔ Nothing to restore: every evidence copy already matches its SHA-256.", "success");
+        }
       })
       .catch(err => {
         if (btnRestore) {
@@ -2257,7 +2383,9 @@ document.addEventListener("DOMContentLoaded", () => {
           btnVerify.disabled = false;
           btnVerify.innerHTML = `&#9989; Verify Evidence Now`;
           updateEvidenceUi(data);
-          if (data.empty) {
+          if (data.error) {
+            showForensicToast(data.error, "danger");
+          } else if (data.empty) {
             showForensicToast("No evidence files in this case yet - nothing to verify.", "info");
           } else if (data.all_ok) {
             showForensicToast("✔ All evidence copies match their SHA-256 manifest! Status: 100% OK.", "success");
@@ -2713,7 +2841,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // Filter table rows
       const rows = document.querySelectorAll(".detection-table-row");
       rows.forEach(row => {
-        const text = row.textContent.toLowerCase();
+        const text = (row.textContent + " " + (row.dataset.rule || "")).toLowerCase();   // full rule id stays searchable
         row.style.display = text.includes(q) ? "" : "none";
       });
 
@@ -2774,7 +2902,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // =========================================================================
   const LIVE_REGIONS = [
     "#chip-evidence-slot", "section.kpis", "#tab-overview .kc", "#tab-overview .table-detections tbody",
-    "#source-notes-list", "#detections-table-container tbody", "#detections-card-container",
+    "#detections-table-container tbody", "#detections-card-container",
     "#evidence-integrity-banner", "#evidence-manifest-tbody", "#custody-log-tbody", "#tab-gaps",
   ];
   const LIVE_POLL_MS = 3000, LIVE_MIN_GAP_MS = 4000;
@@ -3072,7 +3200,9 @@ document.addEventListener("DOMContentLoaded", () => {
                   onclick="showAttackEvents(${atkSet([s.detection_id], `Step ${n + 1}: ${s.action}`)})">
             <span class="atk-step-no">${n + 1}</span>
             <span class="atk-step-time" title="${atkTime(s.time)} UTC">${atkShort(s.time)}</span>
-            <span class="atk-step-what"><b>${escapeHtml(s.action)}</b><span class="atk-step-where">${where}</span></span>
+            <span class="atk-step-what"><b>${escapeHtml(s.action)}</b><span class="atk-step-where">${where}</span>${s.order_note ? `<span class="clk-badge" title="${escapeHtml(s.order_note.why || "")}">&#9888; order not proven: ${s.order_note.own
+                ? "this step spans two servers' clocks"
+                : `${s.order_note.gap} s from a step on ${escapeHtml((s.order_note.servers || [])[0] || "another server")}`}</span>` : ""}</span>
             <span class="atk-step-tags">
               ${s.tactic ? `<span class="atk-tag">${escapeHtml(s.tactic)}</span>` : ""}
               <span class="mitre">${escapeHtml(s.mitre || "")}</span>
@@ -3115,6 +3245,45 @@ document.addEventListener("DOMContentLoaded", () => {
   loadAttackOverview();
 
   // ---------------------------------------------------------------------------
+  // What each detection rule looks for (the "Rules info" table, and the R-number chips on rows).
+  // The rule list comes from the server (views.RULES_INFO), so the table and the alerts never disagree.
+  const RULES_INFO = (() => {
+    try { return JSON.parse(document.getElementById("rules-info-data")?.textContent || "[]"); } catch (e) { return []; }
+  })().map(r => [r.id, r.what, r.mitre, r.kind || ""]);
+  const RULE_BY_ID = Object.fromEntries(RULES_INFO.map(r => [r[0], r]));
+
+  function ruleChip(id) {
+    const r = RULE_BY_ID[id];
+    return `<span class="rule-chip" title="${escapeHtml(r ? `Rule ${id}: ${r[1]} (${r[2]})` : `Rule ${id}`)}">${escapeHtml(id)}</span>`;
+  }
+
+  function renderRulesInfo() {
+    const body = document.getElementById("rules-info-body");
+    if (!body) return;
+    const fired = {};
+    document.querySelectorAll(".detection-table-row[data-rule]").forEach(tr => {
+      const id = (tr.dataset.rule.match(/^R\d+/) || [])[0];
+      if (id) fired[id] = (fired[id] || 0) + 1;
+    });
+    const rows = RULES_INFO.map(([id, what, mitre, kind]) => `<tr class="${kind ? "rules-" + kind : ""}${fired[id] ? " rules-fired" : ""}">
+        <td>${ruleChip(id)}</td><td>${escapeHtml(what)}</td><td class="rules-mitre">${escapeHtml(mitre)}</td>
+        <td>${fired[id] ? `<span class="rules-hit">${fired[id]} alert${fired[id] > 1 ? "s" : ""}</span>` : `<span class="rules-quiet">not fired</span>`}</td></tr>`).join("");
+    body.innerHTML = `<table class="rules-table"><thead><tr><th>Rule</th><th>What it detects</th><th>ATT&amp;CK</th><th>This case</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="rules-foot"><span><i class="rules-key-zero"></i>Behaviour rules: catch a zero-day by what it does next, without a signature</span><span><i class="rules-key-ai"></i>Protects the AI analyst from planted text</span></div>`;
+  }
+
+  (function wireRulesInfo() {
+    const btn = document.getElementById("rules-info-btn");
+    const dlg = document.getElementById("rules-info-dialog");
+    if (!btn || !dlg) return;
+    btn.addEventListener("click", () => {
+      renderRulesInfo();
+      if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+    });
+    document.getElementById("rules-info-close")?.addEventListener("click", () => dlg.close());
+    dlg.addEventListener("click", ev => { if (ev.target === dlg) dlg.close(); });   // click outside the box
+  })();
+
   // Signature hits (Detections tab): what the pattern rules R5 / R8 matched, and the exact text.
   // ---------------------------------------------------------------------------
   let lastSigJson = null;
@@ -3427,13 +3596,15 @@ function escapeHtml(str) {
 // ---------------------------------------------------------------------------
 document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("click", ev => {
-    const btn = ev.target.closest(".clock-apply");
+    const btn = ev.target.closest(".clock-apply, .clock-undo");
     if (!btn || btn.disabled) return;
     {
       const source = btn.dataset.source;
+      const undo = btn.classList.contains("clock-undo");
+      const label = btn.textContent;
       btn.disabled = true;
       btn.textContent = "Re-reading evidence...";
-      fetch("/api/clock-apply/", {
+      fetch(undo ? "/api/clock-undo/" : "/api/clock-apply/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source }),
@@ -3443,14 +3614,15 @@ document.addEventListener("DOMContentLoaded", () => {
         }))
         .then(data => {
           if (data.error) throw new Error(data.error);
-          const msg = data.unchanged ? `${source}: already consistent.`
+          const msg = data.unchanged ? `${source}: ${undo ? "no clock fix to undo" : "already consistent"}.`
+            : undo ? `${data.source}: clock fix of ${data.old_skew >= 0 ? "+" : ""}${data.old_skew} s undone, times are back to what the log wrote. ${data.detections} alerts now.`
             : `${data.source}: skew ${data.old_skew >= 0 ? "+" : ""}${data.old_skew} s -> ${data.new_skew >= 0 ? "+" : ""}${data.new_skew} s. ${data.detections} alerts now.`;
           showForensicToast(msg, "success");
           setTimeout(() => window.location.reload(), 900);
         })
         .catch(err => {
           btn.disabled = false;
-          btn.textContent = "Apply";
+          btn.textContent = label;
           showForensicToast("Clock check: " + err.message, "danger");
         });
     }

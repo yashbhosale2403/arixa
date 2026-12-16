@@ -5,6 +5,64 @@
   const MAX_EVENTS = 6000;
   // Lanes follow the network and the usual attack path: the DMZ first, then the internal LAN.
   const HOST_ORDER = ["web01", "bastion", "app01", "dc01", "db01", "files01", "ws01"];
+  // Every machine in the lab, always listed (also while the lab is stopped). Click a card for this.
+  const MACHINES = [
+    { name: "web01", kind: "server", icon: "&#127760;", role: "Public web server",
+      what: "Hosts the company website. It is the only machine the internet can see, so most attacks start here.",
+      net: "DMZ (faces the internet) · 203.0.113.10, inside 10.20.0.10", tz: "London time (Europe/London)",
+      logs: "access.log (every web request), auth.log (logins), syslog (programs it runs)",
+      attacks: "Web scan, SQL injection, path traversal, command injection, XSS, web shell, zero-day, AI log poisoning; first step of lateral movement",
+      watch: "Many not-found pages (scanning), attack payloads in URLs, the web server starting a shell, new outbound calls, notes aimed at an AI hidden in web requests" },
+    { name: "bastion", kind: "server", icon: "&#128682;", role: "Jump host (the front door for admins)",
+      what: "Admins log in here first, then hop to internal machines. If an attacker gets in here, the whole LAN is in reach.",
+      net: "DMZ · 203.0.113.11, inside 10.20.0.11", tz: "India time (Asia/Kolkata)",
+      logs: "auth.log (SSH logins, sudo)",
+      attacks: "SSH brute force, brute force + break-in, password spray, privilege escalation; the pivot for lateral movement and data theft",
+      watch: "Floods of failed logins, a success after many failures, sudo to read /etc/shadow, new SSH keys, SUID backdoors" },
+    { name: "app01", kind: "server", icon: "&#9881;&#65039;", role: "Internal application server",
+      what: "Runs the company's internal app and talks to the database. Only reachable from inside.",
+      net: "Internal LAN · 10.20.0.13", tz: "London time (Europe/London)",
+      logs: "access.log, auth.log, syslog",
+      attacks: "Lateral movement (attacker hops here from the bastion)",
+      watch: "Logins coming from the bastion right after it was broken into" },
+    { name: "dc01", kind: "server", icon: "&#128273;", role: "Domain controller (holds admin accounts)",
+      what: "Keeps the privileged accounts. Reaching it is a big win for an attacker.",
+      net: "Internal LAN · 10.20.0.14", tz: "London time (Europe/London)",
+      logs: "auth.log",
+      attacks: "Lateral movement",
+      watch: "Admin logins from unusual machines, password-file reads, new SSH keys" },
+    { name: "db01", kind: "server", icon: "&#128452;&#65039;", role: "Database server",
+      what: "Stores the company data. Its clock runs 3 minutes slow on purpose, to show ARIXA's clock check.",
+      net: "Internal LAN · 10.20.0.12", tz: "New York time (America/New_York), clock 3 min slow",
+      logs: "auth.log (also has the clock-sync lines ARIXA uses to measure the 3 min)",
+      attacks: "Data theft (database dump)",
+      watch: "Database dumps with sudo, logins right after another server was broken into; its times are fixed by +180 s" },
+    { name: "files01", kind: "server", icon: "&#128193;", role: "File server",
+      what: "Shared company files. The main target when an attacker wants to steal data.",
+      net: "Internal LAN · 10.20.0.15", tz: "Berlin time (Europe/Berlin)",
+      logs: "auth.log",
+      attacks: "Lateral movement, data theft (files packed up to steal)",
+      watch: "Archives of many files being created, logins hopping in from the bastion" },
+    { name: "ws01", kind: "server", icon: "&#128187;", role: "Employee workstation",
+      what: "An ordinary staff PC on the office network. Shows normal day-to-day activity.",
+      net: "Internal LAN · 10.20.0.21", tz: "London time (Europe/London)",
+      logs: "auth.log",
+      attacks: "Usually none (normal activity, useful as a baseline)",
+      watch: "Anything unusual compared with normal office use" },
+    { name: "attacker", kind: "tool", icon: "&#128128;", role: "The attacker (outside the company)",
+      what: "Runs the attacks you pick below. It sits on the internet side and can only reach web01 and the bastion directly.",
+      net: "Internet · 203.0.113.66 (also borrows 203.0.113.100-199 so attacks come from many addresses)", tz: "-",
+      logs: "None. ARIXA only sees what the attacker does in the other machines' logs, like in a real incident",
+      attacks: "Starts every attack in \"Run an attack\"",
+      watch: "Its addresses show up as the attacker IPs on the dashboard" },
+    { name: "normal-traffic", kind: "tool", icon: "&#128101;", role: "Office user (normal traffic)",
+      what: "Behaves like real staff: browses the website and logs in as admin now and then, so the attack has normal noise around it.",
+      net: "Internal LAN · 10.20.0.20 (\"office\")", tz: "-",
+      logs: "None of its own; its visits appear in the servers' logs",
+      attacks: "None. It is the innocent background",
+      watch: "Should NOT raise alerts. If it does, that is a false alarm" },
+  ];
+  let openMachine = "";
   const SEV_RANK = { CRITICAL: 0, HIGH: 1, WARN: 2, INFO: 3 };
   const SEV_COLOR = { CRITICAL: "#EF4444", HIGH: "#F97316", WARN: "#EAB308", INFO: "#64748B" };
 
@@ -272,12 +330,13 @@
       $("attack-level").addEventListener("change", showLevelHelp);
       showLevelHelp();
       $("attack-menu").innerHTML = lab.attacks.filter((a) => a.name !== "full").map((a) => `
-        <div class="atk" data-atk-card="${esc(a.name)}">
+        <div class="atk" data-atk-card="${esc(a.name)}" tabindex="0" title="Click to see how this attack works">
           <div class="atk-head"><span class="atk-title">${esc(a.title)}</span><span class="atk-mitre">${esc(a.mitre)}</span></div>
           <div class="atk-blurb">${esc(a.blurb)}</div>
           <div class="atk-foot">
             <button class="btn btn-danger btn-sm" data-attack="${esc(a.name)}">&#9889; Run on ${esc(a.target)}</button>
             <span class="atk-status" data-atk-status></span>
+            <button type="button" class="atk-how" data-atk-info="${esc(a.name)}" aria-haspopup="dialog">&#9432; Click to see more info</button>
           </div>
         </div>`).join("");
       attackMenuBuilt = true;
@@ -296,7 +355,10 @@
         s.textContent = `Step ${Math.min(at.step || 1, at.steps)}/${at.steps} · ${at.label || "running"}`;
       } else if (isThis && at.started) {
         const det = at.detected || [];
-        if (det.length) {
+        if (at.error && !det.length) {
+          s.className = "atk-status miss";
+          s.textContent = at.error;               // it never ran properly: say why, not "try harder"
+        } else if (det.length) {
           s.className = "atk-status ok";
           s.innerHTML = "&#10004; Detected:<br>" + det.map(
             (d) => `${esc(d.title)}${d.mitre ? ` <span class="atk-mitre">${esc(d.mitre)}</span>` : ""}`).join("<br>");
@@ -316,36 +378,82 @@
 
   function renderServers() {
     const lab = state.data.lab;
-    const cont = Object.fromEntries(lab.containers.map((c) => [c.service, c]));
+    const cont = Object.fromEntries((lab.containers || []).map((c) => [c.service, c]));
     const bySource = state.data.live.sources;
     const last = {};
     for (const e of state.events) last[e.host] = e;
+    const known = MACHINES.map((m) => m.name);
+    const extra = [...new Set(bySource.map((s) => s.host))].filter((h) => h && !known.includes(h)).map((h) => ({ name: h, kind: "server", icon: "&#128421;&#65039;",
+      role: "Connected server (agent)", what: "A server outside the lab that streams its logs to ARIXA through an agent." }));
     const cards = [];
-    for (const h of hosts()) {
+    for (const m of MACHINES.concat(extra)) {
+      const h = m.name;
       const srcs = bySource.filter((s) => s.host === h);
       const c = cont[h];
       const quiet = srcs.length && srcs.every((s) => s.seconds_since_last == null || s.seconds_since_last > 15);
-      const st = c ? (c.state === "running" ? (quiet ? ["quiet", "no new lines"] : ["up", "running"]) : ["down", c.state])
-                   : (quiet ? ["quiet", "no new lines"] : ["up", "streaming"]);
-      const s0 = srcs[0] || {};
-      const lines = srcs.reduce((n, s) => n + s.lines, 0);
-      const rate = srcs.reduce((n, s) => n + s.lines_per_second, 0);
-      const segs = srcs.reduce((n, s) => n + s.segments, 0);
-      cards.push(`<div class="srv"><div class="name">${esc(h)}<span class="state ${st[0]}">${esc(st[1])}</span></div>
-        <div class="meta">${esc(s0.timezone || "")}${s0.skew_seconds ? ` · clock fix <b>${s0.skew_seconds > 0 ? "+" : ""}${s0.skew_seconds} s</b>` : ""}<br>
+      let st;
+      if (c) st = c.state === "running" ? (m.kind === "server" && quiet ? ["quiet", "no new lines"] : ["up", "running"])
+                                        : ["down", c.state];
+      else if (srcs.length) st = quiet ? ["quiet", "no new lines"] : ["up", "streaming"];
+      else st = ["off", "not started"];
+      let meta;
+      if (m.kind === "server" && srcs.length) {
+        const s0 = srcs[0];
+        const lines = srcs.reduce((n, s) => n + s.lines, 0);
+        const rate = srcs.reduce((n, s) => n + s.lines_per_second, 0);
+        const segs = srcs.reduce((n, s) => n + s.segments, 0);
+        meta = `${esc(s0.timezone || "")}${s0.skew_seconds ? ` · clock fix <b>${s0.skew_seconds > 0 ? "+" : ""}${s0.skew_seconds} s</b>` : ""}<br>
         ${lines.toLocaleString()} lines · ${rate.toFixed(1)}/s · ${segs} sealed segment${segs === 1 ? "" : "s"}<br>
-        ${srcs.map((s) => esc(s.source.split("/")[1])).join(", ")}</div>
-        <div class="last" title="${esc(last[h]?.raw)}">${esc(last[h]?.raw || "")}</div></div>`);
+        ${srcs.map((s) => esc(s.source.split("/")[1])).join(", ")}`;
+      } else {
+        meta = esc(m.role);
+      }
+      const open = openMachine === h;
+      cards.push(`<div class="srv${open ? " open" : ""}${st[0] === "off" ? " off" : ""}" data-machine="${esc(h)}" role="button" tabindex="0"
+          aria-expanded="${open}" aria-controls="machine-detail" title="What does ${esc(h)} do?">
+        <div class="name"><span>${m.icon || ""} ${esc(h)}</span><span class="state ${st[0]}">${esc(st[1])}</span></div>
+        <div class="meta">${meta}</div>
+        ${m.kind === "server" && last[h] ? `<div class="last" title="${esc(last[h].raw)}">${esc(last[h].raw)}</div>` : ""}
+        <div class="srv-more">${open ? "Hide details &#9652;" : "What it does &#9662;"}</div></div>`);
     }
-    for (const name of ["attacker", "normal-traffic"]) {
-      const c = cont[name];
-      if (!c) continue;
-      const up = c.state === "running";
-      cards.push(`<div class="srv"><div class="name">${esc(name)}<span class="state ${up ? "up" : "down"}">${esc(c.state)}</span></div>
-        <div class="meta">${name === "attacker" ? "203.0.113.66, outside network" : "office host 10.20.0.20, admin logins + browsing"}</div></div>`);
-    }
-    $("servers").innerHTML = cards.join("") || `<p class="live-note">No servers yet. Start the lab, or point an agent at this ARIXA.</p>`;
+    const focused = document.activeElement && document.activeElement.getAttribute("data-machine");
+    $("servers").innerHTML = cards.join("");
+    if (focused) $("servers").querySelector(`[data-machine="${CSS.escape(focused)}"]`)?.focus();   // the 2 s refresh keeps keyboard focus
+    renderMachineDetail(MACHINES.concat(extra), cont, bySource);
   }
+
+  function renderMachineDetail(all, cont, bySource) {
+    const box = $("machine-detail");
+    if (!box) return;
+    const m = all.find((x) => x.name === openMachine);
+    if (!m) { box.hidden = true; box.innerHTML = ""; return; }
+    const c = cont[m.name];
+    const srcs = bySource.filter((s) => s.host === m.name);
+    const now = c ? `Container ${c.state}` : srcs.length ? "Streaming logs" : "Not started (press Start lab)";
+    const rows = [
+      ["What it is", m.role], ["What it does", m.what], ["Right now", now], ["Network", m.net],
+      ["Clock", m.tz], ["Logs sent to ARIXA", m.logs], ["Attacks that hit it", m.attacks], ["What ARIXA looks for", m.watch],
+    ].filter((r) => r[1] && r[1] !== "-");
+    box.hidden = false;
+    box.innerHTML = `<div class="md-head"><b>${m.icon || ""} ${esc(m.name)}</b><span>${esc(m.role)}</span>
+        <button type="button" class="md-close" data-machine-close aria-label="Close details">&times;</button></div>
+      <dl class="md-grid">${rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join("")}</dl>`;
+  }
+
+  function toggleMachine(name) {
+    openMachine = openMachine === name ? "" : name;
+    renderServers();
+    if (openMachine) $("machine-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  document.addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-machine-close]")) { openMachine = ""; renderServers(); return; }
+    const card = ev.target.closest("#servers [data-machine]");
+    if (card) toggleMachine(card.getAttribute("data-machine"));
+  });
+  document.addEventListener("keydown", (ev) => {
+    const card = ev.target.closest && ev.target.closest("#servers [data-machine]");
+    if (card && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); toggleMachine(card.getAttribute("data-machine")); }
+  });
 
   function renderClock() {
     const box = $("clock-banner");

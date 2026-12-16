@@ -59,7 +59,7 @@ RULE_NAMES = {
     "R8-T1098.004": "SSH key added", "R8-T1053.003": "Cron changed", "R8-T1548.001": "SUID bit set",
     "R8-T1098": "Added to admin group", "R8-T1003.002": "SAM hive saved", "R8-T1003.001": "LSASS dumped",
     "R8-T1490": "Backups deleted", "R8-T1053.005": "Scheduled task", "R8-T1059.001": "Encoded PowerShell",
-    "R8-T1070.001": "Log cleared",
+    "R8-T1685.005": "Log cleared",
     "R9-distributed-brute-force": "Distributed brute force",
 }
 

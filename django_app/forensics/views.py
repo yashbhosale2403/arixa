@@ -118,6 +118,19 @@ GRAPH_PALETTE = {
 }
 
 
+def _clock_context(conn, stats) -> dict:
+    """The Clock check panel and the "order not proven" list for the Timeline tab."""
+    if not stats.get("events", 0):
+        return {"clock_status": [], "order_flags": {"pairs": [], "count": 0}, "clock_unchecked": 0}
+    status, flags = _clock_overview(conn)
+    for s in status:
+        s["name"] = s["host"] or s["source"].replace("\\", "/").rsplit("/", 1)[-1]
+        s["file"] = s["source"].replace("\\", "/").rsplit("/", 1)[-1]
+        s["error_min"] = None if s["error"] is None else round(s["error"] / 60, 1)
+    return {"clock_status": status, "clock_unchecked": sum(1 for s in status if not s["checked"]),
+            "order_flags": {"pairs": flags["pairs"][:8], "count": flags["count"]}}
+
+
 CLOCK_REUSE_SECONDS = 20
 _clock_cache = {"settings": None, "events": None, "at": 0.0, "value": []}
 
@@ -151,6 +164,33 @@ def _clock_findings(conn) -> list:
         return value
     except Exception:
         return []
+
+
+_order_cache = {"key": None, "value": ([], {"pairs": [], "count": 0, "events": {}, "steps": {}})}
+
+
+def _clock_overview(conn):
+    """(every server's clock status, the attack events whose order the clocks cannot prove).
+    Kept while the events, the detections and the clock settings are unchanged."""
+    empty = ([], {"pairs": [], "count": 0, "events": {}, "steps": {}})
+    try:
+        findings = _clock_findings(conn)
+        settings_now = pipeline.load_source_settings()
+        key = (str(config.DB_PATH),
+               tuple(conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM timeline_events").fetchone()),
+               tuple(conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(last_seen), '') "
+                                  "FROM detections").fetchone()),
+               json.dumps(findings, sort_keys=True, default=str),
+               json.dumps({k: (v.get("skew_seconds"), v.get("host")) for k, v in settings_now.items()
+                           if isinstance(v, dict)}, sort_keys=True))
+        if _order_cache["key"] == key:
+            return copy.deepcopy(_order_cache["value"])
+        status = clockcheck.server_status(conn, settings_now, findings)
+        flags = clockcheck.order_flags(conn, status)
+        _order_cache.update(key=key, value=copy.deepcopy((status, flags)))
+        return status, flags
+    except Exception:
+        return empty
 
 
 # ---------------------------------------------------------------------------
@@ -220,11 +260,52 @@ def _short_label(label):
     return name.replace("__", " / ") or label
 
 
+def _live_unsealed(checks) -> bool:
+    """Live logs are arriving but none is sealed into evidence yet (the first ~30 s of a live case)."""
+    if checks:
+        return False
+    try:
+        return bool(live.status()["sources"])
+    except Exception:                      # noqa: BLE001 - a status badge must never break the page
+        return False
+
+
+# What each detection rule looks for: one line each. Shown on every alert and in the "Rules info" table.
+RULES_INFO = [
+    {"id": "R1", "what": "SSH brute force: many failed logins from one IP", "mitre": "T1110"},
+    {"id": "R2", "what": "Brute force followed by a successful login", "mitre": "T1078"},
+    {"id": "R3", "what": "Web scan: a burst of 404 responses", "mitre": "T1595"},
+    {"id": "R4", "what": "Scan, then a 200 on an unusual path", "mitre": "T1190"},
+    {"id": "R5", "what": "Web attack signature: web shell, Log4Shell, SQL injection, traversal, command injection, XSS",
+     "mitre": "T1190, T1505.003"},
+    {"id": "R6", "what": "Lateral movement: login on a second host after a break-in", "mitre": "T1021.004"},
+    {"id": "R7", "what": "Privilege escalation: sudo soon after a suspicious login", "mitre": "T1548"},
+    {"id": "R8", "what": "Risky commands and Windows security events", "mitre": "per command"},
+    {"id": "R9", "what": "Distributed brute force and password spray", "mitre": "T1110"},
+    {"id": "R10", "what": "Zero-day: web server starts a shell or download tool", "mitre": "T1059", "kind": "zero"},
+    {"id": "R11", "what": "Zero-day: rare web request with a write or huge reply", "mitre": "T1190", "kind": "zero"},
+    {"id": "R12", "what": "Zero-day: first login, odd-hour login, new process", "mitre": "T1078, T1059", "kind": "zero"},
+    {"id": "R13", "what": "Zero-day: new outbound connection after an alert", "mitre": "T1071", "kind": "zero"},
+    {"id": "R14", "what": "AI log poisoning: text aimed at an AI analyst planted in a log line", "mitre": "T1698",
+     "kind": "ai"},
+]
+_RULE_WHAT = {r["id"]: r["what"] for r in RULES_INFO}
+
+
+def _add_rule_info(d: dict) -> dict:
+    """'R14-planted-ai-text' -> rule_no 'R14' and the rule's one-line description."""
+    m = re.match(r"R\d+", d.get("rule") or "")
+    d["rule_no"] = m.group(0) if m else ""
+    d["rule_what"] = _RULE_WHAT.get(d["rule_no"], "")
+    return d
+
+
 def _get_case_context(conn, request=None):
     stats = database.stats(conn)
     detections = database.get_detections(conn)
-    for d in detections:                  # what to do now, shown on each alert
+    for d in detections:                  # what to do now, and which rule raised it, shown on each alert
         d["next_steps"] = report.next_steps(d)
+        _add_rule_info(d)
     checks = evidence.verify(log=False)   # status only: a page view must not add custody lines
     all_ok = all(c["status"] == "OK" for c in checks)   # an empty case is "no evidence yet", not tampered
 
@@ -316,6 +397,8 @@ def _get_case_context(conn, request=None):
         "checks": checks,
         "all_ok": all_ok,
         "tampered_count": sum(1 for c in checks if c["status"] != "OK"),
+        "live_unsealed": _live_unsealed(checks),
+        "seal_seconds": live.SEGMENT_SECONDS,
         "crit_high_count": crit_high,
         "all_ips": all_ips,
         "all_users": all_users,
@@ -339,9 +422,11 @@ def _get_case_context(conn, request=None):
         "custody_actions": sorted(list(actions)),
         "gaps": gaps,
         "source_notes": source_notes,
+        "rules_info": RULES_INFO,
         "scorecard": scorecard,
         "clock_views": clock_views,
         "clock_findings": _clock_findings(conn) if stats.get("events", 0) else [],
+        **_clock_context(conn, stats),
         "signing_key": seal.key_info(),
         "timing_info": timing_info,
         "utc_now": evidence.now_utc_iso(),
@@ -577,229 +662,141 @@ def start(request):
     })
 
 
+# Where a time zone is (for the event panel). Only the city that names the zone, never a guessed office.
+_TZ_PLACES = {
+    "Europe/London": ("London", "United Kingdom", "UK", "🇬🇧"),
+    "America/New_York": ("New York", "United States", "USA", "🇺🇸"),
+    "America/Chicago": ("Chicago", "United States", "USA", "🇺🇸"),
+    "America/Denver": ("Denver", "United States", "USA", "🇺🇸"),
+    "America/Los_Angeles": ("Los Angeles", "United States", "USA", "🇺🇸"),
+    "Asia/Kolkata": ("Kolkata", "India", "India", "🇮🇳"),
+    "Asia/Calcutta": ("Kolkata", "India", "India", "🇮🇳"),
+    "Europe/Berlin": ("Berlin", "Germany", "Germany", "🇩🇪"),
+    "Europe/Paris": ("Paris", "France", "France", "🇫🇷"),
+    "Asia/Singapore": ("Singapore", "Singapore", "Singapore", "🇸🇬"),
+    "Asia/Tokyo": ("Tokyo", "Japan", "Japan", "🇯🇵"),
+    "Asia/Dubai": ("Dubai", "United Arab Emirates", "UAE", "🇦🇪"),
+    "Australia/Sydney": ("Sydney", "Australia", "Australia", "🇦🇺"),
+}
+_settings_cache = {"mtime": None, "path": None, "value": {}}
+# "<date> <host> <program>[<pid>]: " at the start of a syslog line (classic or ISO time, optional <PRI>)
+_SYSLOG_PROGRAM = re.compile(
+    r"^(?:<\d+>\d?\s*)?(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\S+)\s+\S+\s+"
+    r"([A-Za-z0-9_\-./]+)(?:\[(\d+)\])?:\s")
+_REQUEST = re.compile(r'"[A-Z]+ (\S+) HTTP/[\d.]+"')
+
+
+def _source_settings() -> dict:
+    """The time zone / skew / host each source was parsed with (re-read only when the file changes)."""
+    path = config.SOURCE_SETTINGS_PATH
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return {}
+    if _settings_cache["mtime"] != mtime or _settings_cache["path"] != path:
+        _settings_cache.update(mtime=mtime, path=path, value=pipeline.load_source_settings())
+    return _settings_cache["value"]
+
+
+def _fmt_offset(td) -> str:
+    mins = int(td.total_seconds() // 60)
+    sign = "+" if mins >= 0 else "-"
+    return f"{sign}{abs(mins) // 60:02d}:{abs(mins) % 60:02d}"
+
+
 def enrich_event_geo(e: dict) -> dict:
-    """Enriches event dictionary with raw timestamp, country, city, flag, timezone, and clock skew."""
-    sf_lower = (e.get("source_file") or "").lower()
+    """Adds the panel's time facts to one event, using only what ARIXA knows: the raw line, and the
+    time zone, clock fix and host recorded for its source. Nothing is filled in from the file name."""
+    from zoneinfo import ZoneInfo
     raw = e.get("raw_log") or ""
-    host = e.get("host") or ""
-    raw_offset = ""
-    raw_offset_badge = ""
-    time_formula = ""
+    src = (e.get("source_file") or "").replace("\\", "/")
+    s = _source_settings().get(src) or {}
+    tz_name = s.get("timezone") or ""
+    skew = int(s.get("skew_seconds") or 0)
 
-    # 1. Extract raw local timestamp & embedded offset
-    raw_time = ""
-    syslog_m = re.match(r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})", raw)
-    if syslog_m:
-        raw_time = f"{syslog_m.group(1)} {syslog_m.group(2).zfill(2)} {syslog_m.group(3)}"
-        raw_offset = "None"
-        raw_offset_badge = "No Offset (Syslog)"
+    # 1. The time as written in the line, and any offset the line carries itself
+    raw_time, raw_offset, raw_offset_badge = "", "", ""
+    m = re.match(r"^(?:<\d+>\d?\s*)?([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})", raw)
+    if m:
+        raw_time, raw_offset_badge = " ".join(m.group(1).split()), "no offset in the line"
     else:
-        access_m = re.search(r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2})(?:\s+([+-]\d{4}))?\]", raw)
-        if access_m:
-            raw_time = access_m.group(1)
-            raw_offset = access_m.group(2) or ""
-            if raw_offset:
-                raw_time_full = f"{raw_time} {raw_offset}"
-                if raw_offset == "+0100":
-                    raw_offset_badge = "BST (UTC+01:00)"
-                elif raw_offset == "+0530":
-                    raw_offset_badge = "IST (UTC+05:30)"
-                elif raw_offset == "-0400":
-                    raw_offset_badge = "EDT (UTC-04:00)"
-                elif raw_offset in ("+0000", "-0000"):
-                    raw_offset_badge = "UTC (+00:00)"
-                else:
-                    raw_offset_badge = f"UTC{raw_offset[:3]}:{raw_offset[3:]}"
-                raw_time = raw_time_full
+        m = re.search(r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2})(?:\s+([+-]\d{4}))?\]", raw)
+        if m:
+            raw_time = m.group(1) + (f" {m.group(2)}" if m.group(2) else "")
+            if m.group(2):
+                raw_offset = f"{m.group(2)[:3]}:{m.group(2)[3:]}"
         else:
-            iso_m = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?)([+-]\d{2}:\d{2}|Z)", raw)
-            if iso_m:
-                raw_time = f"{iso_m.group(1)}{iso_m.group(2)}"
-                raw_offset = iso_m.group(2)
-                raw_offset_badge = f"UTC{raw_offset}" if raw_offset != "Z" else "UTC (Z)"
+            m = re.search(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?", raw)
+            if m:
+                raw_time = m.group(1) + (m.group(2) or "")
+                if m.group(2):
+                    raw_offset = "+00:00" if m.group(2) == "Z" else (
+                        m.group(2) if ":" in m.group(2) else f"{m.group(2)[:3]}:{m.group(2)[3:]}")
+        if raw_offset:
+            raw_offset_badge = f"offset in the line: UTC{raw_offset}"
 
-    # 2. Extract or infer Host
-    if not host or host == "—":
-        sys_host_m = re.match(r"^(?:<[^>]+>\d?\s+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[^\s]+)\s+([A-Za-z0-9_.\-]+)", raw)
-        if sys_host_m:
-            host = sys_host_m.group(1)
+    # 2. The zone's real offset on this event's date (summer time aware)
+    utc = None
+    try:
+        utc = datetime.fromisoformat((e.get("timestamp_utc") or "").replace("Z", "+00:00"))
+    except ValueError:
+        pass
+    zone_offset, zone_abbr = "", ""
+    if tz_name and utc:
+        try:
+            local = (utc - timedelta(seconds=skew)).astimezone(ZoneInfo(tz_name))
+            zone_offset, zone_abbr = _fmt_offset(local.utcoffset()), local.tzname() or ""
+        except Exception:                      # noqa: BLE001 - an unknown zone name: show it as is
+            pass
+
+    # 3. Location = the city that names the zone (not a guess about where the server stands)
+    city, country, short, flag = _TZ_PLACES.get(tz_name) or (
+        (tz_name.split("/")[-1].replace("_", " "), "", "", "🌐") if tz_name else ("", "", "", "🌐"))
+
+    # 4. Clock fix and the sum that turned the written time into UTC
+    if skew:
+        skew_text = f"{skew:+d} s ({'clock ran slow' if skew > 0 else 'clock ran fast'}; {abs(skew)} s " \
+                    f"{'added' if skew > 0 else 'taken off'})"
+    else:
+        skew_text = "0 s (no clock fix applied)"
+    utc_part = utc.strftime("%H:%M:%S") if utc else ""
+    used = raw_offset or zone_offset
+    if raw_time and utc_part and used:
+        clock = re.search(r"(?<!\d)\d{2}:\d{2}:\d{2}(?!\d)", raw_time)   # not "26:09:25" out of "2026:09:25:02"
+        formula = (f"{clock.group(0) if clock else raw_time} at UTC{used}"
+                   + (f" {skew:+d} s" if skew else "") + f" = {utc_part}Z")
+    else:
+        formula = ""
+
+    # 5. Does the offset in the line agree with the configured zone on that date?
+    tz_verified, tz_note = True, ""
+    if raw_offset and zone_offset:
+        if raw_offset == zone_offset:
+            tz_note = f"✓ Offset in the line (UTC{raw_offset}) matches {tz_name} on that date ({zone_abbr})."
         else:
-            if "web01" in sf_lower or "03a" in sf_lower:
-                host = "web01"
-            elif "db01" in sf_lower or "03b" in sf_lower:
-                host = "db01"
-            elif "mail01" in sf_lower or "04" in sf_lower:
-                host = "mail01"
-            elif "webshop" in sf_lower or "05" in sf_lower or "shop" in sf_lower:
-                host = "webshop-srv01"
-            elif "prod-web01" in sf_lower or "web_exploit" in sf_lower or "02" in sf_lower or "06" in sf_lower:
-                host = "prod-web01"
-            elif "bastion" in sf_lower or "01" in sf_lower:
-                host = "bastion01"
-            elif "office" in sf_lower or "08" in sf_lower:
-                host = "office-srv01"
-            elif "fw01" in raw or "07" in sf_lower:
-                host = "fw01"
-            elif "access" in sf_lower:
-                host = "web01"
-            else:
-                host = "bastion01"
-        e["host"] = host
-    host_lower = host.lower()
+            tz_verified = False
+            tz_note = (f"⚠️ Offset in the line is UTC{raw_offset}, but {tz_name} was UTC{zone_offset} ({zone_abbr}) "
+                       f"on that date. ARIXA used the offset written in the line.")
+    elif tz_name and zone_offset and not raw_offset:
+        tz_note = f"The line has no offset; ARIXA read it as {tz_name} time (UTC{zone_offset}, {zone_abbr} on that date)."
 
-    # 3. Extract or infer Program & PID
+    # 6. Host and program: only what the line or the source's settings actually say
+    if not e.get("host") or e.get("host") == "—":
+        e["host"] = s.get("host") or parsers.host_for(src, {}) or ""
     if not e.get("program") or e.get("program") == "—":
-        prog_m = re.search(r"\s+([a-zA-Z0-9_\-\./]+)(?:\[(\d+)\])?:\s+", raw)
-        if prog_m:
-            e["program"] = prog_m.group(1)
-            if prog_m.group(2):
-                e["pid"] = prog_m.group(2)
-        elif "access" in sf_lower:
-            e["program"] = "nginx/1.24"
-            e["pid"] = "1104"
+        pm = _SYSLOG_PROGRAM.match(raw)
+        e["program"], e["pid"] = (pm.group(1), pm.group(2) or "") if pm else ("", "")
 
-    # Helper to extract HH:MM:SS accurately
-    def _extract_time_of_day(ts_str):
-        if not ts_str:
-            return ""
-        if "/" in ts_str and ":" in ts_str:
-            parts = ts_str.split()[0].split(":")
-            if len(parts) >= 4:
-                return ":".join(parts[1:4])
-        m = re.search(r"\b(\d{2}:\d{2}:\d{2})\b", ts_str)
-        return m.group(1) if m else ""
+    # 7. A web address with %-codes, decoded so a person can read it (the raw line stays as written)
+    rq = _REQUEST.search(raw)
+    decoded = parsers.decode_url(rq.group(1)) if rq else ""
+    e["decoded_request"] = decoded if rq and decoded != rq.group(1) else ""
 
-    t_str = _extract_time_of_day(raw_time)
-
-    # 4. Determine geographic location, country, and configured timezone
-    tz_verified = True
-    tz_note = ""
-    utc_time_str = e.get("timestamp_utc") or ""
-    utc_time_part = utc_time_str[-9:-1] if len(utc_time_str) >= 9 else ""
-
-    if "newyork" in sf_lower or "db01" in sf_lower or "newyork" in host_lower or "db01" in host_lower or "america/new_york" in sf_lower:
-        country = "United States"
-        country_short = "USA"
-        city = "New York"
-        flag = "🇺🇸"
-        tz = "America/New_York"
-        offset = "UTC-04:00 (EDT)"
-        skew_text = "+180s (Clock ran 3m slow, normalized to UTC)"
-        time_formula = f"{t_str} EDT (+04:00) + 180s skew = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized with +180s skew"
-        tz_note = "✓ Timezone aligned: EDT (UTC-04:00) with +180s clock drift correction"
-
-    elif "london" in sf_lower or "web01" in sf_lower or "03a" in sf_lower or "04" in sf_lower or "05" in sf_lower:
-        country = "United Kingdom"
-        country_short = "UK"
-        city = "London"
-        flag = "🇬🇧"
-        tz = "Europe/London"
-        offset = "UTC+01:00 (BST)"
-        if "04" in sf_lower:
-            skew_text = "-120s (Clock ran 2m fast, normalized to UTC)"
-            time_formula = f"{t_str} BST (-01:00) - 120s skew = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized with -120s skew"
-            tz_note = "✓ Timezone aligned: BST (UTC+01:00) with -120s fast clock correction"
-        else:
-            skew_text = "0s (Synchronized)"
-            time_formula = f"{t_str} BST (-01:00) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-            if raw_offset and raw_offset not in ("+0100", "None"):
-                tz_verified = False
-                tz_note = f"⚠️ Timezone Discrepancy: Log embeds {raw_offset} but server is located in London (BST, +0100)."
-            else:
-                tz_note = "✓ Offset verified: Log embeds +0100 matching London BST local time"
-
-    elif "germany" in sf_lower or "berlin" in sf_lower or "frankfurt" in sf_lower:
-        country = "Germany"
-        country_short = "Germany"
-        city = "Frankfurt"
-        flag = "🇩🇪"
-        tz = "Europe/Berlin"
-        offset = "UTC+02:00 (CEST)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} CEST (-02:00) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Europe/Berlin (CEST, UTC+02:00) synchronized"
-
-    elif "singapore" in sf_lower:
-        country = "Singapore"
-        country_short = "Singapore"
-        city = "Singapore"
-        flag = "🇸🇬"
-        tz = "Asia/Singapore"
-        offset = "UTC+08:00 (SGT)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} SGT (-08:00) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Asia/Singapore (SGT, UTC+08:00) synchronized"
-
-    elif "tokyo" in sf_lower or "japan" in sf_lower:
-        country = "Japan"
-        country_short = "Japan"
-        city = "Tokyo"
-        flag = "🇯🇵"
-        tz = "Asia/Tokyo"
-        offset = "UTC+09:00 (JST)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} JST (-09:00) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Asia/Tokyo (JST, UTC+09:00) synchronized"
-
-    elif "sydney" in sf_lower or "australia" in sf_lower:
-        country = "Australia"
-        country_short = "Australia"
-        city = "Sydney"
-        flag = "🇦🇺"
-        tz = "Australia/Sydney"
-        offset = "UTC+11:00 (AEDT)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} AEDT (-11:00) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Australia/Sydney (AEDT, UTC+11:00) synchronized"
-
-    elif "bengaluru" in sf_lower or "web_exploit" in sf_lower or "02_" in sf_lower or "prod-web01" in host_lower:
-        country = "India"
-        country_short = "India"
-        city = "Bengaluru"
-        flag = "🇮🇳"
-        tz = "Asia/Kolkata"
-        offset = "UTC+05:30 (IST)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} IST (-05:30) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Asia/Kolkata (IST, UTC+05:30) verified"
-
-    elif "office" in sf_lower or "08_" in sf_lower:
-        country = "India"
-        country_short = "India"
-        city = "Pune"
-        flag = "🇮🇳"
-        tz = "Asia/Kolkata"
-        offset = "UTC+05:30 (IST)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} IST (-05:30) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Asia/Kolkata (IST, UTC+05:30) verified"
-
-    else:
-        # Default / corporate bastion in India
-        country = "India"
-        country_short = "India"
-        city = "Mumbai"
-        flag = "🇮🇳"
-        tz = "Asia/Kolkata"
-        offset = "UTC+05:30 (IST)"
-        skew_text = "0s (Synchronized)"
-        time_formula = f"{t_str} IST (-05:30) = {utc_time_part}Z" if (t_str and utc_time_part) else "Normalized to UTC"
-        tz_note = "✓ Asia/Kolkata (IST, UTC+05:30) verified"
-
-    e["raw_time"] = raw_time
-    e["raw_offset"] = raw_offset
-    e["raw_offset_badge"] = raw_offset_badge
-    e["formula"] = time_formula
-    e["country"] = country
-    e["country_short"] = country_short
-    e["city"] = city
-    e["location"] = f"{city}, {country}"
-    e["flag"] = flag
-    e["timezone"] = tz
-    e["offset"] = offset
-    e["skew_text"] = skew_text
-    e["tz_verified"] = tz_verified
-    e["tz_note"] = tz_note
+    e.update(raw_time=raw_time, raw_offset=raw_offset, raw_offset_badge=raw_offset_badge, formula=formula,
+             country=country, country_short=short, city=city, flag=flag,
+             location=f"{city}, {country}" if country and country != city else city,
+             timezone=tz_name, offset=(f"UTC{zone_offset} ({zone_abbr})" if zone_offset else ""),
+             skew_text=skew_text, tz_verified=tz_verified, tz_note=tz_note)
     return e
 
 
@@ -976,6 +973,16 @@ def api_events(request):
     if not q:
         for e in page:
             enrich_event_geo(e)
+    # "Order not proven": the clocks cannot say whether this event came before or after a nearby one.
+    if page:
+        conn = database.connect()
+        try:
+            notes = _clock_overview(conn)[1]["events"]
+        finally:
+            conn.close()
+        for e in page:
+            if e.get("id") in notes:
+                e["order_note"] = notes[e["id"]]
 
     return JsonResponse({
         "total": len(all_events),
@@ -1054,9 +1061,13 @@ def api_attack_overview(request):
     conn = database.connect()
     try:
         detections = database.get_detections(conn)
+        path = attack_map.attack_path(conn, detections)
+        steps_notes = _clock_overview(conn)[1]["steps"]
+        for s in path.get("steps", []):
+            if s.get("detection_id") in steps_notes:
+                s["order_note"] = steps_notes[s["detection_id"]]
         return JsonResponse({"matrix": attack_map.attack_matrix(detections),
-                             "path": attack_map.attack_path(conn, detections),
-                             "detections": len(detections)})
+                             "path": path, "detections": len(detections)})
     finally:
         conn.close()
 
@@ -1482,6 +1493,8 @@ def _get_evidence_status_payload():
     return {
         "all_ok": all_ok,
         "empty": not checks,
+        "live_unsealed": _live_unsealed(checks),
+        "seal_seconds": live.SEGMENT_SECONDS,
         "total_files": len(manifest),
         "tampered_count": len(tampered_files),
         "tampered_files": tampered_files,
@@ -1510,7 +1523,10 @@ def api_tamper(request):
 
     manifest = evidence.load_manifest()
     if not manifest:
-        return JsonResponse({"error": "No evidence files available to tamper with"}, status=400)
+        why = (f"Live logs are sealed into evidence every {live.SEGMENT_SECONDS} s; try again once the first "
+               f"sealed copy is listed." if _live_unsealed([]) else "Add logs first.")
+        return JsonResponse({"error": f"No evidence copies yet, so there is nothing to tamper with. {why}",
+                             **_get_evidence_status_payload()}, status=400)
 
     target_file = request.POST.get("file")
     target_entry = None
@@ -1825,6 +1841,29 @@ def api_clock_apply(request):
            else "records shared with " + finding.get("reference", "?"))
     try:
         r = pipeline.reparse_source(source, finding["suggested_skew"], f"clock check: {how}")
+    except (KeyError, ValueError) as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    return JsonResponse({"success": True, **r})
+
+
+@csrf_exempt
+@analyst_required
+def api_clock_undo(request):
+    """
+    Undo a clock fix: re-read one source with no skew correction, so its times are shown exactly
+    as its own clock wrote them. Same checks as Apply (evidence hash first, change logged).
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "POST required"}, status=405)
+    try:
+        source = json.loads(request.body or b"{}").get("source", "")
+    except ValueError:
+        return JsonResponse({"error": "Bad request"}, status=400)
+    old = (pipeline.load_source_settings().get(source) or {}).get("skew_seconds", 0) or 0
+    if not old:
+        return JsonResponse({"success": True, "unchanged": True, "source": source})
+    try:
+        r = pipeline.reparse_source(source, 0, "undo: back to the times the log itself wrote")
     except (KeyError, ValueError) as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     return JsonResponse({"success": True, **r})

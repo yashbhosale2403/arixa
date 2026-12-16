@@ -104,6 +104,11 @@ Windows 4688 (with the parent process) and 5156 events.
   | UTC, no skew fix | 2 min 5 s before | missed |
   | **UTC with skew fix** | **25 s after** | **detected** |
 
+- **Wrong Clock Test:** we gave the database server 34 different clock errors, from 1 hour fast
+  to 1 hour slow (102 engine runs). Trusting the timestamps told the attack story right at **20 of 34**
+  errors; it failed once the clock was more than 55 s slow. ARIXA got it right at **34 of 34** when the
+  logs held a clock clue (a clock-fix line or a central log copy). With no clue it is no better.
+  See [research/wrong_clock_test](research/wrong_clock_test/README.md).
 - **Real public logs** (cross-checked against an independent regex count):
   - LogHub OpenSSH: 2,000 lines, 0 parsing gaps, 9 brute-force IPs found.
   - Elastic Nginx: 51,462 requests and 0 false alarms. A naive 404 rule would flag 624 IPs.

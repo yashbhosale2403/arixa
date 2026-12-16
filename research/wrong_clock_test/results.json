@@ -1,0 +1,1181 @@
+{
+ "scenario": "scenario3_multi_timezone",
+ "pivot_gap_s": 55,
+ "lateral_window_s": 900,
+ "engine_runs": 102,
+ "seconds": 10.1,
+ "rows": [
+  {
+   "clock_error_s": -3600,
+   "old": {
+    "gap": 3655.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -3600
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -3600,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 3655.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": -1800,
+   "old": {
+    "gap": 1855.0,
+    "r6": [
+     "backupsvc"
+    ],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -1800
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -1800,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 1855.0,
+    "r6": [
+     "backupsvc"
+    ],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": -900,
+   "old": {
+    "gap": 955.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -900
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -900,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 955.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": -880,
+   "old": {
+    "gap": 935.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -880
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -880,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 935.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": -875,
+   "old": {
+    "gap": 930.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -875
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -875,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 930.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -870,
+   "old": {
+    "gap": 925.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -870
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -870,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 925.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -600,
+   "old": {
+    "gap": 655.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -600
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -600,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 655.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -300,
+   "old": {
+    "gap": 355.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -300
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -300,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 355.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -120,
+   "old": {
+    "gap": 175.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -120
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -120,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 175.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -60,
+   "old": {
+    "gap": 115.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -60
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -60,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 115.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -30,
+   "old": {
+    "gap": 85.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -30
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -30,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 85.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -10,
+   "old": {
+    "gap": 65.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -10
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -10,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 65.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -5,
+   "old": {
+    "gap": 60.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -5
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -5,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 60.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": -2,
+   "old": {
+    "gap": 57.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 57.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -2
+   },
+   "arixa_shared": {
+    "gap": 57.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": -2,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 57.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 0,
+   "old": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 0,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 2,
+   "old": {
+    "gap": 53.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 53.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 2
+   },
+   "arixa_shared": {
+    "gap": 53.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 2,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 53.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 5,
+   "old": {
+    "gap": 50.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 5
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 5,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 50.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 10,
+   "old": {
+    "gap": 45.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 10
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 10,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 45.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 20,
+   "old": {
+    "gap": 35.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 20
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 20,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 35.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 30,
+   "old": {
+    "gap": 25.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 30
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 30,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 25.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 45,
+   "old": {
+    "gap": 10.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 45
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 45,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 10.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 50,
+   "old": {
+    "gap": 5.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 50
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 50,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 5.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 54,
+   "old": {
+    "gap": 1.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 54
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 54,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 1.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 55,
+   "old": {
+    "gap": 0.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 55
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 55,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": 0.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": null
+   },
+   "old_with_sync_file": true
+  },
+  {
+   "clock_error_s": 56,
+   "old": {
+    "gap": -1.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 56
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 56,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -1.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 60,
+   "old": {
+    "gap": -5.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 60
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 60,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -5.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 90,
+   "old": {
+    "gap": -35.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 90
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 90,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -35.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 120,
+   "old": {
+    "gap": -65.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 120
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 120,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -65.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 180,
+   "old": {
+    "gap": -125.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 180
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 180,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -125.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 300,
+   "old": {
+    "gap": -245.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 300
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 300,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -245.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 600,
+   "old": {
+    "gap": -545.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 600
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 600,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -545.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 900,
+   "old": {
+    "gap": -845.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 900
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 900,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -845.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 1800,
+   "old": {
+    "gap": -1745.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 1800
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 1800,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -1745.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  },
+  {
+   "clock_error_s": 3600,
+   "old": {
+    "gap": -3545.0,
+    "r6": [],
+    "ok": false
+   },
+   "arixa_sync": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 3600
+   },
+   "arixa_shared": {
+    "gap": 55.0,
+    "r6": [
+     "dbadmin"
+    ],
+    "ok": true,
+    "estimate": 3600,
+    "confidence": "medium"
+   },
+   "arixa_none": {
+    "gap": -3545.0,
+    "r6": [],
+    "ok": false,
+    "estimate": null
+   },
+   "old_with_sync_file": false
+  }
+ ]
+}

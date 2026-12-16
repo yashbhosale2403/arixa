@@ -110,7 +110,7 @@ PLAYBOOK = {
     "R8-T1098.004": [("Eradication", "Remove unknown keys from authorized_keys.", "user")],
     "R8-T1053": [("Eradication", "Remove the malicious cron job / scheduled task.", None)],
     "R8-T1003": [("Containment", "Assume passwords on this host were stolen: reset them all.", None)],
-    "R8-T1070.001": [("Recovery", "Recover the cleared logs from central logging or backups.", None)],
+    "R8-T1685.005": [("Recovery", "Recover the cleared logs from central logging or backups.", None)],
     "R8-T1059.001": [("Eradication", "Review the PowerShell commands; turn on script-block logging.", "user")],
     "R8-T1490": [("Recovery", "Check backups and shadow copies; restore protection before recovery.", None)],
     "R8-T1548": [("Eradication", "Review sudoers and setuid files; remove rights that were not approved.", "user")],
@@ -346,6 +346,20 @@ def build_markdown(conn) -> str:
         for line in f["evidence"][:1]:
             md.append(f"  - evidence: `{line[:160].replace('`', chr(39))}`")
     md.append("")
+    status = clockcheck.server_status(conn, pipeline.load_source_settings(), clock)
+    unchecked = [s["source"] for s in status if not s["checked"]]
+    if unchecked:
+        md.append(f"Clocks not checked (no clock evidence, +/-{clockcheck.UNCHECKED_SECONDS / 60:g} min assumed): "
+                  + ", ".join(_md_escape(s) for s in unchecked) + "\n")
+    flags = clockcheck.order_flags(conn, status)
+    if flags["count"]:
+        md.append(f"**Order not proven** for {flags['count']} pair(s) of attack events: they are on different "
+                  "servers and closer together than their clocks can be trusted, so the order below is the "
+                  "order the clocks give, not a proven sequence.\n")
+        for p in flags["pairs"][:10]:
+            md.append(f"- {_md_escape(p['first_step'])} ({p['first_time']}) then "
+                      f"{_md_escape(p['second_step'])} ({p['second_time']}): {_md_escape(p['why'])}")
+        md.append("")
 
     md.append(f"## {section('gaps')}\n")
     md.append(f"{len(gaps)} line(s) could not be parsed and were kept aside (not dropped). "

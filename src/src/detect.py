@@ -275,13 +275,13 @@ SENSITIVE_COMMANDS = [
     (re.compile(r"\bschtasks(?:\.exe)?\s+/create\b", re.I), "T1053.005", "Scheduled task created", "WARN"),
     (re.compile(r"powershell(?:\.exe)?\b.*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedcommand)\s", re.I),
      "T1059.001", "Encoded PowerShell command", "HIGH"),
-    (re.compile(r"\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b", re.I), "T1070.001", "Event log cleared", "HIGH"),
+    (re.compile(r"\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b", re.I), "T1685.005", "Event log cleared", "HIGH"),
 ]
 
 # Windows events that are a finding on their own: kind -> (MITRE id, title, severity)
 SENSITIVE_EVENTS = {
     "account_created": ("T1136.001", "Local account created", "HIGH"),
-    "log_cleared": ("T1070.001", "Event log cleared", "HIGH"),
+    "log_cleared": ("T1685.005", "Event log cleared", "HIGH"),
 }
 
 

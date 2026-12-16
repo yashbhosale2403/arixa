@@ -21,7 +21,8 @@ TACTICS = [
     ("TA0002", "Execution", "Running commands"),
     ("TA0003", "Persistence", "Staying in"),
     ("TA0004", "Privilege Escalation", "Becoming admin"),
-    ("TA0005", "Defense Evasion", "Hiding tracks"),
+    ("TA0005", "Stealth", "Hiding tracks"),
+    ("TA0112", "Defense Impairment", "Turning off defences"),
     ("TA0006", "Credential Access", "Stealing passwords"),
     ("TA0008", "Lateral Movement", "Moving to other hosts"),
     ("TA0009", "Collection", "Gathering data"),
@@ -53,7 +54,7 @@ TECHNIQUE_TACTICS = {
     "T1698": ["Execution"],                       # indirect prompt injection (ATT&CK v20)
     "T1003.001": ["Credential Access"],
     "T1003.002": ["Credential Access"],
-    "T1070.001": ["Defense Evasion"],
+    "T1685.005": ["Defense Impairment"],             # was T1070.001 before ATT&CK v19
     "T1490": ["Impact"],
 }
 
@@ -64,7 +65,7 @@ SHORT_LABELS = {"T1003.008": "read /etc/shadow", "T1136.001": "add user", "T1098
                 "T1053.003": "edit cron", "T1548.001": "set SUID", "T1005": "dump DB",
                 "T1098": "add to admins", "T1003.002": "dump SAM", "T1003.001": "dump LSASS",
                 "T1490": "delete backups", "T1053.005": "add task", "T1059.001": "encoded PowerShell",
-                "T1070.001": "clear log", "T1059": "ran a program"}
+                "T1685.005": "clear log", "T1059": "ran a program"}
 R5_LABELS = {"R5-sqli": "SQL injection", "R5-lfi": "path traversal", "R5-cmdi": "command injection",
              "R5-xss": "XSS", "R5-log4shell": "Log4Shell"}
 
@@ -317,7 +318,7 @@ TECHNIQUE_NAMES = {
     "T1003.008": "/etc/passwd and /etc/shadow", "T1021.004": "Remote Services: SSH",
     "T1005": "Data from Local System", "T1098": "Account Manipulation",
     "T1053.005": "Scheduled Task", "T1059.001": "PowerShell", "T1003.001": "LSASS Memory",
-    "T1003.002": "Security Account Manager", "T1070.001": "Clear Windows Event Logs",
+    "T1003.002": "Security Account Manager", "T1685.005": "Clear Windows Event Logs",
     "T1490": "Inhibit System Recovery", "T1059": "Command and Scripting Interpreter",
     "T1071": "Application Layer Protocol",
     "T1698": "Indirect Prompt Injection",

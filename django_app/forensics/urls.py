@@ -25,6 +25,7 @@ urlpatterns = [
     path('api/restore-evidence/', views.api_restore_evidence, name='api_restore_evidence'),
     path('api/reset/', views.api_reset, name='api_reset'),
     path('api/clock-apply/', views.api_clock_apply, name='api_clock_apply'),
+    path('api/clock-undo/', views.api_clock_undo, name='api_clock_undo'),
     path('api/verify-bundle/', views.api_verify_bundle, name='api_verify_bundle'),
     path('live/', views.live_lab, name='live_lab'),
     path('api/live/ingest/', views.api_live_ingest, name='api_live_ingest'),

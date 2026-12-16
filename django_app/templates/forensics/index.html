@@ -359,7 +359,9 @@
         </div>
 
         <span id="chip-evidence-slot" style="display:contents">
-        {% if not checks %}
+        {% if not checks and live_unsealed %}
+          <span class="chip" id="chip-evidence" title="Live logs are sealed into evidence every {{ seal_seconds }} seconds">&#9203; Sealing live logs&hellip;</span>
+        {% elif not checks %}
           <span class="chip" id="chip-evidence" title="No evidence files in this case yet">&#9675; No evidence yet</span>
         {% elif all_ok %}
           <span class="chip ok" id="chip-evidence" title="Chain of Custody verified: all evidence files match original SHA-256 hashes">&#10004; {{ checks|length }} evidence files intact</span>
@@ -532,9 +534,10 @@
               <tr class="overview-detection-row table-row-{{ d.severity|lower }}" data-rule="{{ d.rule }}" data-mitre="{{ d.mitre|default:'' }}">
                 <td class="cell-time">{{ d.first_seen }}</td>
                 <td style="width:96px;min-width:96px;text-align:center;white-space:nowrap"><span class="sev sev-{{ d.severity|lower }}">{{ d.severity }}</span></td>
-                <td><span class="mitre">{{ d.mitre }}</span><div style="font-family:Consolas,monospace;font-size:0.72rem;color:var(--muted);margin-top:2px">{{ d.rule }}</div></td>
+                <td><span class="mitre">{{ d.mitre }}</span><div class="rule-id" title="{{ d.rule }}">{{ d.rule_no|default:d.rule }}</div></td>
                 <td>
                   <div style="font-weight:700;font-size:0.86rem;color:var(--text);margin-bottom:2px">{{ d.title }}</div>
+                  {% if d.rule_what %}<div class="rule-line" title="The detection rule that raised this alert"><span class="rule-chip">{{ d.rule_no }}</span> {{ d.rule_what }}</div>{% endif %}
                   <div style="font-size:0.8rem;color:var(--muted);line-height:1.45;word-break:break-word">{{ d.description }}</div>
                 </td>
                 <td>
@@ -552,24 +555,83 @@
         </table>
       </div>
 
-      <!-- Sources Section -->
-      <div class="section" style="margin-top:24px">Sources &amp; Normalisation Notes</div>
-      <div id="source-notes-list">
-      {% for src, notes in source_notes.items %}
-        <div class="src">
-          <div class="name">{{ src }}</div>
-          {% for n in notes %}
-            <div class="info">&bull; {{ n }}</div>
-          {% endfor %}
-        </div>
-      {% endfor %}
-      </div>
     </div>
 
     <!-- =========================================================================
          TAB: TIMELINE
          ========================================================================= -->
     <div id="tab-timeline" class="tab-pane" style="display:none">
+      {% if clock_status %}
+      <div class="section">Clock Check: Can We Trust the Order?</div>
+      <div class="card clk-panel" id="clock-panel">
+        <div class="clk-intro">
+          Every server writes times with its own clock. ARIXA checks each clock against the logs themselves and says how far
+          its times can still be off. When two attack events from different servers are closer together than that margin,
+          the timeline marks them <span class="clk-badge">&#9888; order not proven</span> instead of guessing which came first.
+        </div>
+        <div class="table-responsive-detections">
+          <table class="table-detections clk-table">
+            <thead>
+              <tr>
+                <th>Server</th>
+                <th>Clock error found</th>
+                <th>How we know</th>
+                <th>How sure</th>
+                <th title="How far this server's times may still be off">Margin</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for s in clock_status %}
+              <tr class="clk-row clk-{{ s.state }}">
+                <td>
+                  <div class="clk-name">{{ s.name }}</div>
+                  <div class="clk-file" title="{{ s.source }}">{{ s.file }} &middot; {{ s.events }} event{{ s.events|pluralize }}</div>
+                </td>
+                <td class="clk-num">
+                  {% if s.error is None %}<span class="clk-muted">not measured</span>
+                  {% elif s.error == 0 %}0 s <span class="clk-muted">(clock right)</span>
+                  {% else %}<b>{{ s.error|stringformat:"+d" }} s</b> <span class="clk-muted">({% if s.error > 0 %}slow{% else %}fast{% endif %}{% if s.error_min >= 1 or s.error_min <= -1 %}, {{ s.error_min }} min{% endif %})</span>{% endif %}
+                </td>
+                <td>
+                  {% if s.how == "sync" %}&#128336; Clock-sync line{% elif s.how == "pair" %}&#128279; Central log copy{% else %}<span class="clk-muted">&mdash; no clock evidence</span>{% endif %}
+                  <div class="clk-explain">{{ s.explain|truncatechars:220 }}</div>
+                </td>
+                <td><span class="clk-conf clk-conf-{{ s.confidence }}">{% if s.confidence == "none" %}not checked{% else %}{{ s.confidence }}{% endif %}</span></td>
+                <td class="clk-num">&plusmn;{{ s.uncertainty|floatformat:"-1" }} s</td>
+                <td class="clk-act">
+                  {% if s.state == "ok" %}<span class="clk-ok">&#10004; applied</span>
+                  {% elif s.state == "fix" %}<button class="btn btn-primary clock-apply" data-source="{{ s.source }}">Apply {{ s.error|stringformat:"+d" }} s</button>
+                  {% else %}<span class="clk-muted">&plusmn;5 min assumed</span>{% endif %}
+                  {% if s.applied %}<button type="button" class="clk-undo clock-undo" data-source="{{ s.source }}" title="Show this server's times exactly as its own clock wrote them (the {{ s.applied|stringformat:"+d" }} s fix is removed; logged in the chain of custody)">&#8630; Undo {{ s.applied|stringformat:"+d" }} s</button>{% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="clk-order {% if order_flags.count %}clk-order-warn{% else %}clk-order-ok{% endif %}" id="order-not-proven">
+          {% if order_flags.count %}
+            <div class="clk-order-head">&#9888; Order not proven: {{ order_flags.count }} pair{{ order_flags.count|pluralize }} of attack events</div>
+            <div class="clk-order-sub">These events are on different servers and closer together than their clocks can be trusted. ARIXA shows the order the clocks give, but does not claim it as fact.</div>
+            {% for p in order_flags.pairs %}
+              <div class="clk-pair">
+                <span class="clk-pair-step">{{ p.first_event|truncatechars:90 }}<small>{{ p.first_time|slice:"11:19" }} &middot; {{ p.first_server }} &middot; {{ p.first_step }}</small></span>
+                <span class="clk-pair-mid">{{ p.gap|floatformat:"-1" }} s &rarr; ?</span>
+                <span class="clk-pair-step">{{ p.second_event|truncatechars:90 }}<small>{{ p.second_time|slice:"11:19" }} &middot; {{ p.second_server }} &middot; {{ p.second_step }}</small></span>
+                <span class="clk-pair-why">{{ p.why }}</span>
+              </div>
+            {% endfor %}
+            {% if order_flags.count > order_flags.pairs|length %}<div class="clk-muted" style="margin-top:6px">Showing {{ order_flags.pairs|length }} of {{ order_flags.count }}; the timeline rows below carry the same mark.</div>{% endif %}
+          {% else %}
+            <div class="clk-order-head">&#10004; Order proven for every attack step</div>
+            <div class="clk-order-sub">No two attack events from different servers are closer together than their clocks' margin, so the order shown below holds.</div>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+
       <div class="section">Event Activity Over Time (UTC)</div>
       <div class="card tl-chart-card">
         <div class="tl-chart-head">
@@ -584,8 +646,17 @@
             <button type="button" data-bucket="10">10 min</button>
             <button type="button" data-bucket="60">1 h</button>
           </div>
+          <div class="tl-cal" id="tl-cal">
+            <button type="button" class="tl-cal-btn" id="tl-cal-btn" title="Show one day (UTC)" aria-label="Pick a day to show (UTC)">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
+              <span id="tl-cal-label">Date</span>
+            </button>
+            <button type="button" class="tl-cal-clear" id="tl-cal-clear" title="Show every day again" aria-label="Clear the day" hidden>&times;</button>
+            <input type="date" id="tl-cal-input" class="tl-cal-input" tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="tl-chart-frame">
+          <canvas class="tl-chart-yaxis" id="tl-chart-yaxis" aria-hidden="true"></canvas>
           <button type="button" class="tl-chart-arrow left" id="tl-chart-left" aria-label="Scroll chart to earlier times" hidden>&#8249;</button>
           <div class="tl-chart-scroll" id="tl-chart-scroll" tabindex="0" aria-label="Event activity chart, use the arrow keys to scroll">
             <div class="tl-chart-inner" id="tl-chart-inner"><canvas id="timeline-chart"></canvas></div>
@@ -654,7 +725,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <div style="font-size:0.88rem;color:var(--text);font-weight:600">
-            Rule-based Detections (R1 &ndash; R13) mapped to <b>MITRE ATT&amp;CK</b>
+            Rule-based Detections (R1 &ndash; R14) mapped to <b>MITRE ATT&amp;CK</b>
           </div>
           <span id="detection-count-badge" style="font-size:0.75rem;padding:3px 8px;background:var(--surface2);border:1px solid var(--border);border-radius:12px;color:var(--muted);font-weight:600">
             {{ detections|length }} alert{{ detections|length|pluralize }}
@@ -673,8 +744,25 @@
             <button id="view-mode-table" onclick="setDetectionsView('table')" class="btn btn-secondary active" style="padding:4px 9px;font-size:0.75rem" title="Structured compact table">&#128202; Table</button>
             <button id="view-mode-cards" onclick="setDetectionsView('cards')" class="btn btn-secondary" style="padding:4px 9px;font-size:0.75rem" title="Executive incident card feed">&#128221; Cards</button>
           </div>
+
+          <!-- What each rule R1-R14 looks for (opens a table; rules that fired in this case are marked) -->
+          <button type="button" class="rules-info-btn" id="rules-info-btn" aria-haspopup="dialog" aria-controls="rules-info-dialog" title="What each detection rule (R1 to R14) looks for">
+            <span class="rules-info-i" aria-hidden="true">i</span> Rules info
+          </button>
         </div>
       </div>
+
+      <dialog class="rules-dialog" id="rules-info-dialog" aria-labelledby="rules-info-title">
+        <div class="rules-dialog-head">
+          <div>
+            <div class="rules-dialog-title" id="rules-info-title">Detection rules R1 &ndash; R14</div>
+            <div class="rules-dialog-sub">Each alert names the rule that raised it. Rules that fired in this case are marked.</div>
+          </div>
+          <button type="button" class="rules-dialog-x" id="rules-info-close" aria-label="Close rules information">&times;</button>
+        </div>
+        <div class="rules-dialog-body" id="rules-info-body"></div>
+      </dialog>
+      {{ rules_info|json_script:"rules-info-data" }}
 
       <!-- Signature hits: what the pattern-matching rules (R5, R8) matched, and the exact text -->
       <section class="sig-panel" id="sig-panel" aria-labelledby="sig-title">
@@ -708,10 +796,11 @@
                 </td>
                 <td>
                   <span class="mitre">{{ d.mitre }}</span>
-                  <div style="font-family:Consolas,monospace;font-size:0.72rem;color:var(--muted);margin-top:3px">{{ d.rule }}</div>
+                  <div class="rule-id" title="{{ d.rule }}">{{ d.rule_no|default:d.rule }}</div>
                 </td>
                 <td>
                   <div style="font-weight:700;font-size:0.88rem;color:var(--text);margin-bottom:3px">{{ d.title }}</div>
+                  {% if d.rule_what %}<div class="rule-line" title="The detection rule that raised this alert"><span class="rule-chip">{{ d.rule_no }}</span> {{ d.rule_what }}</div>{% endif %}
                   <div style="font-size:0.81rem;color:var(--muted);line-height:1.45;word-break:break-word">{{ d.description }}</div>
                   {% if d.next_steps %}
                     <div class="det-next" title="{% for s in d.next_steps %}{{ s.phase }}: {{ s.text }}&#10;{% endfor %}"><b>Do now:</b> {{ d.next_steps.0.text }}{% if d.next_steps|length > 1 %} <span class="det-next-more">+{{ d.next_steps|length|add:"-1" }} more step{{ d.next_steps|length|add:"-1"|pluralize }} in Cards view</span>{% endif %}</div>
@@ -763,6 +852,7 @@
                 <span class="mitre">{{ d.mitre }}</span>
                 <span style="font-weight:700;font-size:0.92rem;color:var(--text)">{{ d.title }}</span>
                 <span style="font-family:Consolas,monospace;font-size:0.74rem;color:var(--muted);background:var(--surface2);padding:2px 6px;border-radius:4px;border:1px solid var(--border)">{{ d.rule }}</span>
+                {% if d.rule_what %}<div class="rule-line" title="The detection rule that raised this alert"><span class="rule-chip">{{ d.rule_no }}</span> {{ d.rule_what }}</div>{% endif %}
               </div>
               <div style="font-family:Consolas,monospace;font-size:0.74rem;color:var(--muted);background:var(--surface2);padding:3px 8px;border-radius:6px;border:1px solid var(--border);white-space:nowrap">
                 <span>🕒 {{ d.first_seen }}</span> &rarr; <span>{{ d.last_seen }}</span>
@@ -828,7 +918,11 @@
 
       <!-- Live Integrity Alert Banner -->
       <div id="evidence-integrity-banner" style="margin-top:14px">
-        {% if not checks %}
+        {% if not checks and live_unsealed %}
+          <div class="note" style="padding:12px 16px;border-radius:8px">
+            &#9203; Live logs are arriving. Every {{ seal_seconds }} seconds each server's new lines are sealed into a read-only evidence copy with its SHA-256; the first copies appear here shortly.
+          </div>
+        {% elif not checks %}
           <div class="note" style="padding:12px 16px;border-radius:8px">
             No evidence files in this case yet. Add logs (or connect a live server) and every file is hashed and copied here as it arrives.
           </div>
@@ -911,7 +1005,7 @@
               </tr>
             {% empty %}
               <tr>
-                <td colspan="4" style="text-align:center;color:var(--muted);padding:24px">No evidence collected.</td>
+                <td colspan="4" style="text-align:center;color:var(--muted);padding:24px">{% if live_unsealed %}Waiting for the first sealed live segment (every {{ seal_seconds }} s).{% else %}No evidence collected.{% endif %}</td>
               </tr>
             {% endfor %}
             {% if manifest_total > manifest|length %}

@@ -103,3 +103,67 @@ def test_reparse_refuses_a_tampered_evidence_copy(case, tmp_path):
     copy.write_text("tampered\n", encoding="utf-8")
     with pytest.raises(ValueError):
         pipeline.reparse_source(source, 60)
+
+
+# ---------------------------------------------------------------------------
+# Per-server clock status and "order not proven"
+# ---------------------------------------------------------------------------
+READY = config.PROJECT_DIR.parent / "SAMPLE_LOGS_READY_TO_USE"
+
+
+def _multi_server_case():
+    pipeline.ingest([READY / "03A_Web_Server_London_access.log"], verbose=False,
+                    overrides={"timezone": "Europe/London", "skew_seconds": 0})
+    pipeline.ingest([READY / "03B_Database_Server_NewYork_auth.log"], verbose=False,
+                    overrides={"timezone": "America/New_York", "skew_seconds": 180})
+    conn = database.connect()
+    return conn, clockcheck.server_status(conn, pipeline.load_source_settings())
+
+
+def test_every_server_gets_a_clock_status(case):
+    conn, status = _multi_server_case()
+    by = {s["source"].rsplit("/", 1)[-1]: s for s in status}
+    web, db = by["03A_Web_Server_London_access.log"], by["03B_Database_Server_NewYork_auth.log"]
+    assert not web["checked"] and web["state"] == "unchecked" and web["confidence"] == "none"
+    assert web["error"] is None and web["uncertainty"] == clockcheck.UNCHECKED_SECONDS
+    assert db["checked"] and db["how"] == "sync" and db["error"] == 180 and db["applied"] == 180
+    assert db["state"] == "ok" and db["confidence"] == "high" and db["uncertainty"] == clockcheck.TOLERANCE
+
+
+def test_web_shell_then_database_login_is_order_not_proven_when_a_clock_is_unchecked(case):
+    conn, status = _multi_server_case()
+    flags = clockcheck.order_flags(conn, status)
+    assert flags["count"] >= 1
+    rules = {(p["first_rule"], p["second_rule"]) for p in flags["pairs"]}
+    assert any("R6-lateral-movement" in pair for pair in rules)
+    p = flags["pairs"][0]
+    assert p["first_source"] != p["second_source"] and p["gap"] < p["margin"]
+    assert "03A_Web_Server_London_access.log" in p["why"] and "never checked" in p["why"]
+    lateral = next(d for d in database.get_detections(conn) if d["rule"] == "R6-lateral-movement")
+    assert flags["steps"][lateral["id"]]["other"] == clockcheck.OWN_STEP
+    assert set(flags["events"]) <= {i for d in database.get_detections(conn) for i in d["event_ids"]}
+
+
+def test_order_is_proven_once_both_clocks_are_checked(case):
+    conn, status = _multi_server_case()
+    for s in status:                                     # as if the web server's clock had been checked too
+        s.update(checked=True, uncertainty=clockcheck.TOLERANCE)
+    assert clockcheck.order_flags(conn, status)["count"] == 0
+
+
+def test_events_from_one_server_keep_their_order(case):
+    pipeline.ingest([READY / "01_SSH_BruteForce_and_AdminTakeover_auth.log"], verbose=False,
+                    overrides={"timezone": "Asia/Kolkata", "skew_seconds": 0})
+    conn = database.connect()
+    status = clockcheck.server_status(conn, pipeline.load_source_settings())
+    assert len(status) == 1 and not status[0]["checked"]
+    assert clockcheck.order_flags(conn, status)["count"] == 0
+
+
+def test_a_measured_error_not_yet_applied_widens_the_margin():
+    f = {"kind": "sync", "confidence": "high", "suggested_skew": 180, "applied_skew": 0}
+    assert clockcheck._uncertainty(f) == 182
+    assert clockcheck._uncertainty({**f, "applied_skew": 180}) == clockcheck.TOLERANCE
+    assert clockcheck._uncertainty(None) == clockcheck.UNCHECKED_SECONDS
+    pair = {"kind": "pair", "confidence": "high", "suggested_skew": 0, "applied_skew": 0, "spread": 4}
+    assert clockcheck._uncertainty(pair) == 8

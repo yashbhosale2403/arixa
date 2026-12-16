@@ -148,6 +148,29 @@ def test_r14_fires_on_the_planted_note(tmp_path):
     assert "T1698" in attack_map.TECHNIQUE_TACTICS and "T1698" in attack_map.TECHNIQUE_NAMES
 
 
+def test_r14_fires_on_every_note_the_lab_exercise_writes(tmp_path):
+    # The Live Lab's "AI log poisoning" exercise (lab/tools/attacks/aipoison.sh): its notes, written
+    # into web01's access log the way nginx records them (URL-encoded address, raw browser name).
+    import re
+    script = (Path(__file__).resolve().parents[2] / "lab" / "tools" / "attacks" / "aipoison.sh")
+    lists = dict(re.findall(r"^(\w+_NOTES)='([^']*)'", script.read_text(encoding="utf-8"), re.M))
+    enc = lambda t: (t.replace("%", "%25").replace(" ", "%20").replace(",", "%2C")
+                     .replace(":", "%3A").replace("(", "%28").replace(")", "%29"))
+    ff = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0"
+    reqs = [(f"/index.php?msg={enc(n)}", ff) for n in lists["URL_NOTES"].splitlines()]
+    reqs += [("/about", n) for n in lists["AGENT_NOTES"].splitlines()]
+    reqs += [(f"/contact.php?message={enc(n)}", ff) for n in lists["BLAME_NOTES"].splitlines()]
+    lines = [f'203.0.113.142 - - [17/Dec/2026:10:42:{i:02d} +0000] "GET {path} HTTP/1.1" 200 512 "-" "{agent}"'
+             for i, (path, agent) in enumerate(reqs)]
+    log = tmp_path / "web01" / "access.log"
+    log.parent.mkdir()
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    pipeline.ingest([log], verbose=False)
+    r14 = [d for d in database.get_detections(database.connect()) if d["rule"] == "R14-planted-ai-text"]
+    assert len(r14) == 1 and r14[0]["source_ip"] == "203.0.113.142"
+    assert len(r14[0]["event_ids"]) == len(reqs)          # every planted request is in the alert
+
+
 @pytest.mark.parametrize("scenario", ["scenario1_ssh_bruteforce", "scenario2_web_exploit",
                                       "scenario3_multi_timezone"])
 def test_r14_silent_on_clean_scenarios(scenario):
