@@ -1238,6 +1238,7 @@
                   <span class="ai-verify-ok">&#10003; {{ v.verified }}/{{ v.cited }} cited events verified</span>
                   <span>mentions {{ v.alerts_cited }} of {{ v.alerts }} alerts</span>
                   <span>read {{ v.events_sent }} of {{ v.events_flagged }} flagged events</span>
+                  {% if v.guard %}<span class="ai-verify-ok" title="Attacker-written text inside log lines was hidden from the AI, and the story was checked: no IP address that no rule flagged, no calling the attack harmless.">&#128737; guard: {{ v.guard.hidden_texts }} text(s) hidden, claims checked</span>{% endif %}
                 </div>
                 {% endif %}{% endwith %}
                 <div class="ai-story-box ai-narrative-raw">{{ ai_summary.narrative }}</div>

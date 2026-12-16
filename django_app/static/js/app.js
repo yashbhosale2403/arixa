@@ -2558,6 +2558,7 @@ document.addEventListener("DOMContentLoaded", () => {
       <span>mentions ${v.alerts_cited} of ${v.alerts} alerts</span>
       <span>read ${v.events_sent} of ${v.events_flagged} flagged events</span>
       ${v.sentences_removed ? `<span class="ai-verify-bad" title="These sentences cited events that are not flagged, so they were removed whole. No sentence was reworded.">&#9888; ${v.sentences_removed} unsupported sentence(s) removed</span>` : ""}
+      ${v.guard ? `<span class="ai-verify-ok" title="Attacker-written text inside log lines was hidden from the AI, and the story was checked: no IP address that no rule flagged, no calling the attack harmless.">&#128737; guard: ${v.guard.hidden_texts} text(s) hidden, claims checked${v.guard.alerts_added ? `, ${v.guard.alerts_added} skipped alert(s) added` : ""}</span>` : ""}
     </div>`;
   }
 

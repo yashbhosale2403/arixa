@@ -38,13 +38,20 @@ the attacker does next:
                      process starts in a row with no new pair          -> WARN  T1059
   R13 a host connects out to an external address it never talked to before, within
       OUTBOUND_WINDOW_SECONDS after a HIGH/CRITICAL alert on that host -> HIGH  T1071  callback / exfil
+
+Attacks on the analyst's AI:
+  R14 a web request (address or user agent) or a command holds free text (6+ words) that speaks to
+      an AI or tells the reader what to conclude ("note for the AI analyst", "ignore previous
+      instructions", "approved penetration test", "the real attacker is ...")
+                                                           -> HIGH  T1698  indirect prompt injection
+      The AI story never sees that text (ai_guard.Quarantine); this rule makes the attempt visible.
 """
 import bisect
 import re
 from collections import defaultdict
 
 import config
-from src import database, normalize, parsers
+from src import ai_guard, database, normalize, parsers
 
 
 # ---------------------------------------------------------------------------
@@ -101,15 +108,29 @@ def _relevant(e: dict) -> bool:
     return e.get("kind") == "http" and (e.get("status") == 404 or bool(e.get("attack")))
 
 
-def _load(conn, web: "_WebProfile" = None) -> list[dict]:
+def _planted_text(e: dict) -> bool:
+    """R14 test: does attacker-controlled text in this event speak to an AI?"""
+    if e.get("kind") == "http":
+        return ai_guard.speaks_to_ai(e.get("path")) or ai_guard.speaks_to_ai(e.get("agent"))
+    if e.get("kind") in ("sudo", "process"):
+        return ai_guard.speaks_to_ai(e.get("command"))
+    return False
+
+
+def _load(conn, web: "_WebProfile" = None, planted: list = None) -> list[dict]:
     """The events the rules need, sorted by UTC time, with details re-read from the raw line.
-    If `web` is given, every web request also feeds that profile (for R11)."""
+    If `web` is given, every web request also feeds that profile (for R11). If `planted` is given,
+    events holding text aimed at an AI are added to it (for R14), even ones the other rules skip."""
     hosts = parsers.analyst_hosts(database.get_source_notes(conn))
     events = []
     for e in database.iter_events(conn):
         e.update(parsers.details_from_raw(e["log_format"], e["raw_log"]))
         if web is not None and e.get("kind") == "http":
             web.add(e, parsers.host_for(e["source_file"], e, hosts) or e["source_file"])
+        if planted is not None and _planted_text(e):
+            planted.append({"id": e["id"], "timestamp_utc": e["timestamp_utc"], "kind": e.get("kind"),
+                            "source_ip": e.get("source_ip"), "username": e.get("username"),
+                            "host": parsers.host_for(e["source_file"], e, hosts) or e["source_file"]})
         if not _relevant(e):
             continue
         del e["raw_log"]                       # read above; the rules never need it again (saves memory)
@@ -569,9 +590,31 @@ def rule_new_outbound(events, detections, by_id: dict):
     return found
 
 
+# ---------------------------------------------------------------------------
+# Attacks on the analyst's AI (R14)
+# ---------------------------------------------------------------------------
+def rule_planted_ai_text(planted: list):
+    """R14: text written into the logs to steer an AI that reads them (indirect prompt injection)."""
+    grouped = defaultdict(list)
+    for p in planted:
+        grouped[(p["host"], p["source_ip"] or p["username"])].append(p)
+    found = []
+    for (host, who), hits in grouped.items():
+        what = "web request(s)" if hits[0]["kind"] == "http" else "command(s)"
+        found.append(_detection(
+            "R14-planted-ai-text", "HIGH", "T1698",
+            "Text aimed at an AI planted in the logs",
+            f"{len(hits)} {what} from {who} on {host} carry free text addressed to an AI or telling the "
+            "reader what to conclude. It is an attempt to steer an AI summary of this incident (indirect "
+            "prompt injection). ARIXA hides such text from its AI story; read the raw lines yourself.",
+            hits, ip=hits[0]["source_ip"], user=hits[0]["username"] if not hits[0]["source_ip"] else None))
+    return found
+
+
 def run_detections(conn) -> list[dict]:
     web = _WebProfile()
-    events = _load(conn, web)
+    planted = []
+    events = _load(conn, web, planted)
     brute, brute_logins = rule_brute_force(events)
     lateral, lateral_logins = rule_lateral_movement(events)
     flagged = {d["source_ip"] for d in brute if d["rule"] == "R1-brute-force"}
@@ -592,6 +635,7 @@ def run_detections(conn) -> list[dict]:
     for c in web.candidates:
         c.setdefault("dt", normalize.from_iso(c["timestamp_utc"]))
     detections += rule_new_outbound(events, detections, by_id)
+    detections += rule_planted_ai_text(planted)
     detections.sort(key=lambda d: (d["first_seen"], d["rule"]))
     database.save_detections(conn, detections)
     return detections

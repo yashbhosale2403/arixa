@@ -128,6 +128,10 @@ PLAYBOOK = {
     "R13-new-outbound": [("Containment", "Block the outside address at the firewall and look for it on "
                                          "other hosts.", "ip"),
                          ("Recovery", "Work out what was sent to it (firewall bytes, proxy logs).", None)],
+    "R14-planted-ai-text": [("Containment", "Block the source IP; the sender tried to steer an AI summary of "
+                                            "this incident.", "ip"),
+                            ("Eradication", "Read the raw lines yourself and do not trust any AI summary that "
+                                            "repeats their claims.", None)],
 }
 ALWAYS = [("Recovery", "Watch for the IOCs above coming back (SIEM alert, firewall log) for at least 30 days.", None),
           ("Lessons learned", "Hold a short review: what was missed, which rule or control would stop it next time.", None)]
@@ -240,6 +244,11 @@ def build_markdown(conn) -> str:
     if ai:
         md.append(f"> **{AI_LABEL}**  Model: `{ai.get('model')}`, generated {ai.get('generated_utc')}. "
                   "Every event ID it cites was checked against the database.\n")
+        guard = (ai.get("verification") or {}).get("guard")
+        if guard:
+            md.append(f"> AI guard: {guard.get('hidden_texts', 0)} piece(s) of attacker-written log text were hidden "
+                      "from the AI, and the story was checked for IP addresses no rule flagged and for claims that "
+                      "the activity was harmless.\n")
         md.append(ai.get("narrative", "") + "\n")
     else:
         md.append("Not used. The summary above is fully rule-based (the AI helper is optional).\n")

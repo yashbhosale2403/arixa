@@ -1463,8 +1463,16 @@ if NAV == "ai":
                 if out["source"] == "ai":
                     st.caption(f"Model: {out['model']} - every cited event ID was checked against the "
                                "database. Saved for the next report export.")
+                    guard = (out.get("verification") or {}).get("guard") or {}
+                    if guard:
+                        st.caption(":material/shield: AI guard: "
+                                   f"{guard.get('hidden_texts', 0)} piece(s) of attacker-written text hidden from the AI"
+                                   " - claims checked (no unflagged IPs, no 'harmless' claims)"
+                                   + (f" - {guard['alerts_added']} skipped alert(s) added back" if guard.get("alerts_added") else ""))
                 else:
                     st.warning("AI answer unavailable or failed validation. Showing the rule-based summary.")
+                    if out.get("why"):
+                        st.caption(out["why"])
                 with st.container(border=True):
                     st.markdown(out["text"])
 

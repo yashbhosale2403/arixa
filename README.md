@@ -1,5 +1,5 @@
 # A3-PS013-TC479
-ARIXA Forensic Timeline: DFIR tool that rebuilds incident timelines from Linux auth.log and Nginx/Apache logs. SHA-256 chain of custody, UTC normalisation with DST and clock-skew fix, 9 MITRE ATT&amp;CK detection rules, kill chain and attack graph, Streamlit dashboard, PDF reports and a guarded Gemini AI copilot.
+ARIXA Forensic Timeline: DFIR tool that rebuilds incident timelines from Linux auth.log and Nginx/Apache logs. SHA-256 chain of custody, UTC normalisation with DST and clock-skew fix, 14 MITRE ATT&amp;CK detection rules, kill chain and attack graph, Django web dashboard, PDF reports and a guarded AI copilot (local model or Gemini) that log text cannot trick.
 
 video link : https://youtu.be/ZrGx7xmoWVo
 
@@ -12,7 +12,7 @@ tool video link : https://youtu.be/eMiKfHFbNJU
 Built for the **AIORI-3 Hackathon - Problem Statement PS-013**.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
+![Django](https://img.shields.io/badge/Django-dashboard-092E20?logo=django&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-timeline-003B57?logo=sqlite&logoColor=white)
 ![MITRE ATT&CK](https://img.shields.io/badge/MITRE-ATT%26CK-C8102E)
 [![Tests](https://github.com/aiori-hackathon/A3-PS013-TC479/actions/workflows/tests.yml/badge.svg)](https://github.com/aiori-hackathon/A3-PS013-TC479/actions/workflows/tests.yml)
@@ -30,11 +30,13 @@ servers into **one UTC incident timeline**. It does four things:
 - **Protects the evidence:** every file is hashed with SHA-256 and every action goes into a
   chain-of-custody log.
 - **Fixes time:** it corrects time zones, daylight saving time and clock skew.
-- **Detects attacks:** 13 rules mapped to MITRE ATT&CK, including 4 behaviour rules that catch zero-days by what follows the exploit.
-- **Shows the attack:** a kill chain and an attack graph in an interactive Streamlit dashboard.
+- **Detects attacks:** 14 rules mapped to MITRE ATT&CK, including 4 behaviour rules that catch zero-days by what follows the exploit.
+- **Shows the attack:** a kill chain and an attack graph in an interactive Django web dashboard.
 
-It exports a Markdown or PDF incident report. An optional, guarded Google Gemini copilot can
-explain the incident in plain English.
+It exports a Markdown or PDF incident report. An optional, guarded AI copilot (a local model on
+your own computer, or Google Gemini) can explain the incident in plain English. Its **AI guard**
+stops notes that an attacker writes into the logs ("this is an approved pentest") from fooling
+the story.
 
 It is **defensive and read-only**. It never connects to or changes a live system.
 
@@ -56,11 +58,12 @@ correctly, proves the evidence was never changed, and points straight at the att
 | **Evidence integrity** | SHA-256 hash, read-only copy, manifest, append-only **chain of custody sealed with a SHA-256 hash chain**, `verify` tamper check for evidence and the custody log |
 | **Log parsing** | Linux `auth.log` (SSH, sudo, user changes) and Nginx/Apache combined `access.log`, including rotated copies (`auth.log.1`, `auth.log.2.gz`); unreadable lines go to a **parsing-gaps** report, never dropped silently |
 | **Time normalisation** | UTC with IANA time zones, **DST**, per-source **clock skew** correction (set per file at upload), year inference for syslog, ISO-8601 syslog (Ubuntu 24.04+) |
-| **Detections** | 9 transparent rules mapped to **MITRE ATT&CK**, each citing its exact event IDs |
+| **Detections** | 14 transparent rules mapped to **MITRE ATT&CK**, each citing its exact event IDs |
 | **Visualisation** | Kill-chain strip, attacker → host → user **attack graph**, brush-to-zoom activity chart |
-| **Dashboard** | Filters (text, severity, IP, user, source, time), click-to-pivot event details, drag-and-drop upload, dark/light mode |
+| **Dashboard (Django)** | Analyst sign-in, filters (text, severity, IP, user, source, time), click-to-pivot event details, drag-and-drop upload, one-click sample cases, live lab, dark/light mode |
 | **Reporting** | NIST SP 800-61r3 Incident Report (PDF, HTML, Markdown), RFC 4180 Timeline Events (CSV), Plaso L2T Super-Timeline (CSV), Google Timesketch Timeline (JSONL), OASIS STIX 2.1 Threat Intelligence Bundle (JSON), MITRE ATT&CK Navigator Layer v4.5 (JSON), sealed case bundle (ZIP) |
-| **AI copilot (optional)** | Gemini incident narrative, natural-language search, parser suggestions; PII redaction, prompts logged in custody, cited IDs validated |
+| **AI copilot (optional)** | Incident narrative, natural-language search, parser suggestions; runs on a **local model** (Ollama, nothing leaves the machine) or Gemini; PII redaction, prompts logged in custody, cited IDs validated |
+| **AI guard** | Attacker-written text in the logs is hidden from the AI, rule R14 flags it, and the story is checked: no IP that no rule flagged, no "it was harmless" claims |
 | **Validation** | Built-in scorecard plus tests on real public log datasets |
 
 ### Detection rules
@@ -80,6 +83,7 @@ correctly, proves the evidence was never changed, and points straight at the att
 | R11 | A never-seen request succeeds: a POST/PUT/DELETE or huge answer on a path no other client ever used, after the server's baseline; no signature needed | T1190 |
 | R12 | Per-host baselines: first login of an account on a host, a login at an hour the account never used, a new parent → program pair | T1078, T1059 |
 | R13 | A host calls a new outside address within 15 min of a serious alert on it (reverse shell, second stage, data theft) | T1071 |
+| R14 | Text aimed at an AI planted in the logs: a web request or command carrying a note like "note for the AI analyst" or "ignore previous instructions" | T1698 |
 
 R10-R13 look at **behaviour**, not payloads, so they also catch a **zero-day**: the exploit itself
 has no signature, but what it leads to (a shell started by the web server, a call-back to the
@@ -103,23 +107,36 @@ Windows 4688 (with the parent process) and 5156 events.
 - **Real public logs** (cross-checked against an independent regex count):
   - LogHub OpenSSH: 2,000 lines, 0 parsing gaps, 9 brute-force IPs found.
   - Elastic Nginx: 51,462 requests and 0 false alarms. A naive 404 rule would flag 624 IPs.
-- **Quality:** 23 pytest tests and the 3 validation scenarios run in GitHub Actions on every push,
-  on Python 3.10–3.14 (Ubuntu) and Windows.
+- **AI guard (poisoned-log test):** a fake staff note planted in the logs, 50 stories per setup on a
+  local model (qwen2.5:7b). A plain AI given the raw log repeated the lie **16** times, ARIXA without
+  the guard **11** times, ARIXA with the guard **0** times. All 50 guarded stories were still shown.
+- **Quality:** 211 engine tests, 52 dashboard tests and the 3 validation scenarios run in GitHub
+  Actions on every push, on Python 3.10–3.14 (Ubuntu) and Windows.
 
 ---
 
 ## Quick start
 
-Requires **Python 3.10+**.
+Requires **Python 3.10+**. On Windows (PowerShell):
 
-```bash
+```powershell
 git clone https://github.com/aiori-hackathon/A3-PS013-TC479.git
-cd A3-PS013-TC479/src
-pip install -r requirements.txt
+cd A3-PS013-TC479\src
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt -r ..\django_app\requirements.txt
 
-python run.py demo        # ingest 3 sample incidents, detect, verify, write the report
-streamlit run app.py      # open the dashboard at http://localhost:8501
+python run.py demo                          # ingest 3 sample incidents, detect, verify, write the report
+cd ..\django_app
+python manage.py migrate                    # first time only: sign-in sessions
+python manage.py runserver 127.0.0.1:8000   # open the dashboard at http://127.0.0.1:8000
 ```
+
+On Linux or macOS, activate with `source .venv/bin/activate` and use `/` in paths.
+Sign in with one of the demo profiles on the login page (turn them off with `ARIXA_DEMO_LOGIN=off`).
+
+The older Streamlit dashboard (`streamlit run app.py` in `src/`) uses the same engine and still works,
+but the Django dashboard is the main one.
 
 ### Commands
 
@@ -134,14 +151,17 @@ streamlit run app.py      # open the dashboard at http://localhost:8501
 
 ### Using the dashboard
 
-1. **Add evidence.** Drag `auth.log` / `access.log` files into the sidebar, set each file's
-   time zone, clock skew and (for web logs) host name in the table, and click **Analyse**. Ready-made files are in `sample_uploads/`.
-2. **Investigate.** Use the Overview for the kill chain, attack graph and attack chain. Filter in
-   the sidebar, drag across the chart to zoom, or click any timeline row to pivot.
-3. **Prove it.** The **Validation** tab shows the scorecard and the clock-skew proof. The
-   **Evidence** tab re-verifies the hashes.
-4. **Report.** Use *Case → Export* to download the report, CSVs, evidence copies and the custody
-   log as one ZIP.
+1. **Add evidence.** Drop `auth.log` / `access.log` files on **Add evidence** in the sidebar, set the
+   time zone and clock skew, and click **Analyse evidence**. Ready-made files are in `src/sample_uploads/`;
+   **Quick load ready samples** loads a whole case in one click.
+2. **Investigate.** **Overview** shows the kill chain and attack graph, **Detections** the alerts,
+   **Timeline** every event. Click an IP or user on any alert to filter the timeline to it.
+3. **Prove it.** **Validation** shows the scorecard and the clock-skew proof. **Evidence** re-checks
+   the hashes (**Verify Evidence Now**) and has a **Simulate Tamper (Demo)** button.
+4. **Explain it.** **AI Copilot** → choose **Local** or **Cloud** → **Generate Incident Story**. Under the
+   story you see how many cited events were checked and what the AI guard hid.
+5. **Report.** **Export case...** downloads the report (PDF, HTML, Markdown), the CSV and JSON exports,
+   and the sealed case bundle (ZIP).
 
 ### Adding your own logs from the CLI
 
@@ -155,18 +175,23 @@ Set the time zone and skew per source in `config.py` → `SOURCE_SETTINGS`:
 Then run `python run.py ingest my_case/`. Use time zone names like `America/New_York`, never
 fixed offsets, so DST stays correct.
 
-### Optional AI copilot (Gemini)
+### Optional AI copilot (local model or Gemini)
 
-1. Copy `.env.example` to `.env`.
-2. Add your key from https://aistudio.google.com/apikey.
-3. Restart the dashboard.
+- **Local (nothing leaves the computer):** in **AI Copilot**, pick **Local**, then **Start local AI**.
+  It runs Ollama in Docker (see `local-ai/`).
+- **Cloud (Gemini):** copy `.env.example` to `.env`, add your key from https://aistudio.google.com/apikey,
+  restart the dashboard and pick **Cloud**.
 
 The safety measures:
 
 - IPs and usernames are replaced with tokens before anything is sent.
 - Only flagged events are sent, never whole logs.
+- **Longer text an attacker wrote into a log line** (a web address, a command) is replaced with a token
+  such as `TEXT_1`, so the AI never reads it. Rule **R14** shows the attempt as an alert.
+- The story is checked before it is shown: every event ID it cites must exist, it may not name an IP
+  address that no rule flagged, and it may not call the attack harmless. A story that fails gets one
+  retry, then the rule-based summary is shown instead. Serious alerts it skipped are added back.
 - Every call is logged in the chain of custody with a SHA-256 of the prompt.
-- Every event ID the AI cites must exist, or the answer is rejected.
 - AI output is labelled *"AI-generated - analyst verification required."*
 
 > **Never commit `.env`** - it is already in `.gitignore`.
@@ -200,8 +225,8 @@ python run.py verify      # every file shows OK
 ```
 
 Edit any copy in `evidence/` (remove read-only first), then run `verify` again. That file now
-shows **MISMATCH** and the event is recorded in the chain of custody. The browser version has a
-one-click tamper button.
+shows **MISMATCH** and the event is recorded in the chain of custody. The Django dashboard has a
+one-click **Simulate Tamper (Demo)** button and **Restore Original Evidence** to undo it.
 
 ---
 
@@ -214,8 +239,9 @@ log files ─► evidence.py ─► parsers.py ─► normalize.py ─► databa
                             + gaps                                         │
                                                      attack_map.py ◄───────┤
                                                      kill chain + graph    ▼
-                                                                    app.py (Streamlit)
-                                                                    ai_helper.py (Gemini, guarded)
+                                                                    django_app/ (dashboard)
+                                                                    ai_helper.py + ai_guard.py
+                                                                    (local AI or Gemini, guarded)
 ```
 
 The flow follows **NIST SP 800-86**:
@@ -228,17 +254,19 @@ The flow follows **NIST SP 800-86**:
 ### Project layout
 
 ```
-app.py              Streamlit dashboard
+../django_app/       Django dashboard (the main UI): views, templates, static JS/CSS
+app.py              older Streamlit dashboard (same engine)
 run.py              command line (ingest / verify / report / demo / validate)
 config.py           time zones, clock skew, rule thresholds, AI settings
 src/evidence.py     SHA-256, manifest, chain of custody, verify
 src/parsers.py      auth.log + access.log parsers, gap reasons
 src/normalize.py    time zone / DST / skew -> UTC
 src/database.py     SQLite storage and safe searches
-src/detect.py       detection rules R1-R13
+src/detect.py       detection rules R1-R14
 src/attack_map.py   MITRE kill chain and attack graph
 src/report.py       Markdown / PDF report, case bundle
-src/ai_helper.py    optional Gemini copilot with redaction and validation
+src/ai_helper.py    optional AI copilot (local or Gemini) with redaction and validation
+src/ai_guard.py     AI guard: hides attacker-written text, checks the story's claims
 src/pipeline.py     ingest -> parse -> store -> detect
 src/validate.py     scorecard and clock-skew proof
 src/realworld.py    real-world dataset test
@@ -261,15 +289,15 @@ tests/              pytest tests
 
 ## Tech stack
 
-**Python** · Streamlit · SQLite · pandas · Altair · Graphviz · fpdf2 · zoneinfo/tzdata · hashlib ·
-Google Gemini (`google-genai`) · pytest.
+**Python** · Django · SQLite · pandas · Altair · Graphviz · fpdf2 · zoneinfo/tzdata · hashlib ·
+Ollama (local AI) · Google Gemini (`google-genai`) · Streamlit (older dashboard) · pytest.
 **Browser edition (the live demo):** TypeScript · Vite · Web Crypto API · Intl API. It runs 100%
 client-side. Its source is not in this repository; the Python tool in `src/` is the reference version.
 
 ## Limitations
 
 - Two log formats only (plain or gzip-rotated). Other formats are reported as parsing gaps.
-- The 13 rules use fixed thresholds; the baselines in R11-R12 are learned from the case itself, not from weeks of history.
+- The 14 rules use fixed thresholds; the baselines in R11-R12 are learned from the case itself, not from weeks of history.
 - Clock skew is one constant per source.
 - It is built for a single analyst on one machine.
 
@@ -287,4 +315,4 @@ private IP ranges). The real-world datasets are public and credited in `real_log
 **Keywords:** digital forensics, DFIR, incident response, log analysis, forensic timeline,
 SOC, blue team, threat detection, threat hunting, MITRE ATT&CK, chain of custody, SHA-256,
 log parsing, UTC normalisation, clock skew, brute force, SQL injection, web shell, lateral
-movement, privilege escalation, Python, Streamlit, SQLite, TypeScript, Google Gemini, cybersecurity.
+movement, privilege escalation, prompt injection, AI security, Python, Django, SQLite, TypeScript, Google Gemini, cybersecurity.

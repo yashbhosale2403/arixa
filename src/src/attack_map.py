@@ -50,6 +50,7 @@ TECHNIQUE_TACTICS = {
     "T1059.001": ["Execution"],
     "T1059": ["Execution"],
     "T1071": ["Command and Control"],
+    "T1698": ["Execution"],                       # indirect prompt injection (ATT&CK v20)
     "T1003.001": ["Credential Access"],
     "T1003.002": ["Credential Access"],
     "T1070.001": ["Defense Evasion"],
@@ -245,6 +246,9 @@ def _build(conn, detections: list) -> "_Graph":
             port = first["details"].get("port")
             g.edge(host_node(first), g.node(f"ip:{d['source_ip']}", d["source_ip"], "attacker"),
                    "callback" + (f" :{port}" if port else ""), sev)
+        elif rule == "R14-planted-ai-text":
+            g.edge(ip_node(d["source_ip"]) if d.get("source_ip") else account_node(first), host_node(first),
+                   "note planted for the AI", sev)
         elif rule == "R7-privilege-escalation" or rule.startswith("R8-"):
             for e in events:
                 if e["details"].get("kind") in ("process", "account_created", "log_cleared"):
@@ -316,6 +320,7 @@ TECHNIQUE_NAMES = {
     "T1003.002": "Security Account Manager", "T1070.001": "Clear Windows Event Logs",
     "T1490": "Inhibit System Recovery", "T1059": "Command and Scripting Interpreter",
     "T1071": "Application Layer Protocol",
+    "T1698": "Indirect Prompt Injection",
 }
 
 
@@ -380,6 +385,8 @@ def _action(rule: str, d: dict, events: list, details: dict) -> str:
         return f"never-seen {details.get('method', '')} {details.get('path', '').split('?')[0]}".replace("  ", " ")
     if rule == "R13-new-outbound":
         return f"called out to {d.get('source_ip')}" + (f":{details['port']}" if details.get("port") else "")
+    if rule == "R14-planted-ai-text":
+        return "left a note in the logs aimed at an AI"
     return d["title"]
 
 

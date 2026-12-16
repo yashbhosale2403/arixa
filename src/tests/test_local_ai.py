@@ -217,7 +217,9 @@ def test_story_reports_how_well_it_is_backed(monkeypatch):
     monkeypatch.setattr(ai_helper, "_ask_gemini", lambda p, f: {"narrative": "Root was tried [#1].", "_model": "g"})
     result = ai_helper.explain_incident(_case())
     assert result["verification"] == {"cited": 1, "verified": 1, "alerts": 1, "alerts_cited": 1,
-                                      "events_sent": 1, "events_flagged": 1, "sentences_removed": 0}
+                                      "events_sent": 1, "events_flagged": 1, "sentences_removed": 0,
+                                      "guard": {"hidden_texts": 0, "claims_checked": True, "retried": 0,
+                                                "alerts_added": 0}}
     saved = json.loads(config.AI_SUMMARY_PATH.read_text(encoding="utf-8"))
     assert saved["verification"]["verified"] == 1
 

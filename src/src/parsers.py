@@ -264,7 +264,7 @@ def describe_access(g: dict) -> dict:
         summary += f"  [looks like {attack.upper()}]"
     size = g.get("bytes")
     return {"kind": "http", "severity": severity, "status": status, "path": g["path"],
-            "method": g["method"], "attack": attack, "summary": summary,
+            "method": g["method"], "attack": attack, "summary": summary, "agent": g.get("agent") or "",
             "bytes": int(size) if size and size.isdigit() else 0}
 
 

@@ -47,6 +47,7 @@ TECHNIQUE_NAMES = {
     "T1059.001": "Command and Scripting Interpreter: PowerShell",
     "T1059": "Command and Scripting Interpreter",
     "T1071": "Application Layer Protocol (command and control)",
+    "T1698": "Indirect Prompt Injection",
     "T1548": "Abuse Elevation Control Mechanism",
     "T1548.001": "Abuse Elevation Control Mechanism: Setuid and Setgid",
     "T1110": "Brute Force",
