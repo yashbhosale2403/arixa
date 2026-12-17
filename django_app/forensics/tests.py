@@ -280,6 +280,14 @@ class GoLiveTests(TestCase):
         for el in ('id="filter-from"', 'id="filter-etype"', 'id="filter-http"'):
             self.assertNotIn(el, page)
 
+    def test_timeline_clock_panel_is_refreshed_live(self):
+        # present before any log arrives, so the clock table can appear (and change) while logs stream in
+        page = self.client.get("/?live=1").content.decode()
+        self.assertIn('id="timeline-clock-live"', page)
+        app_js = (Path(__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        regions = app_js[app_js.index("const LIVE_REGIONS"):app_js.index("];", app_js.index("const LIVE_REGIONS"))]
+        self.assertIn('"#timeline-clock-live"', regions)
+
     def test_plain_dashboard_on_an_empty_case_goes_to_the_start_page(self):
         res = self.client.get("/")
         self.assertEqual(res.status_code, 302)
@@ -754,3 +762,69 @@ class RuleInfoTests(TestCase):
         self.assertEqual(d["rule_no"], "R14")
         self.assertIn("AI log poisoning", d["rule_what"])
         self.assertEqual(views._add_rule_info({"rule": "custom"})["rule_no"], "")
+
+
+class LabClockControlTests(TestCase):
+    """The Live Lab's server-clock control: local only, whitelisted machine, logged in custody."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+        self.tmp = Path(tempfile.mkdtemp())
+        self.saved = {name: getattr(config, name) for name in validate.PATH_SETTINGS}
+        validate._point_config_at(self.tmp / "case")
+        self.client = Client()
+        self.client.force_login(User.objects.create_user("lead"))
+        self.patches = [mock.patch("forensics.views.labctl.enabled", return_value=True),
+                        mock.patch("forensics.views.labctl.docker_path", return_value="docker")]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        for name, value in self.saved.items():
+            setattr(config, name, value)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _post(self, action, body, addr="127.0.0.1"):
+        return self.client.post(f"/api/lab/{action}/", data=json.dumps(body), content_type="application/json",
+                                REMOTE_ADDR=addr)
+
+    def test_set_clock_reaches_labctl_and_is_recorded(self):
+        with mock.patch("forensics.views.labctl.set_clock", return_value=-240) as setter:
+            res = self._post("clock", {"machine": "web01", "seconds": -240})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"success": True, "machine": "web01", "seconds": -240})
+        setter.assert_called_once_with("web01", -240)
+        log = "\n".join(evidence.read_custody_log())
+        self.assertIn("LIVE_LAB_CLOCK_SET", log)
+        self.assertIn("web01", log)
+
+    def test_read_clock(self):
+        with mock.patch("forensics.views.labctl.read_clock", return_value=-180) as reader:
+            res = self._post("clock-read", {"machine": "db01"})
+        self.assertEqual(res.json()["seconds"], -180)
+        reader.assert_called_once_with("db01")
+
+    def test_bad_machine_or_number_is_a_400_and_never_reaches_docker(self):
+        with mock.patch("forensics.views.labctl._docker_quick") as docker:
+            self.assertEqual(self._post("clock", {"machine": "attacker", "seconds": 60}).status_code, 400)
+            self.assertEqual(self._post("clock", {"machine": "db01", "seconds": "60; id"}).status_code, 400)
+            self.assertEqual(self._post("clock", ["db01"]).status_code, 400)
+        docker.assert_not_called()
+        self.assertNotIn("LIVE_LAB_CLOCK_SET", "\n".join(evidence.read_custody_log()))
+
+    def test_only_from_this_computer(self):
+        with mock.patch("forensics.views.labctl.set_clock") as setter:
+            res = self._post("clock", {"machine": "db01", "seconds": 60}, addr="10.0.0.5")
+        self.assertEqual(res.status_code, 403)
+        setter.assert_not_called()
+
+    def test_lab_state_lists_the_machines(self):
+        from forensics import views
+        req = mock.Mock(META={"REMOTE_ADDR": "127.0.0.1"})
+        with mock.patch("forensics.views._is_local", return_value=True), \
+                mock.patch("forensics.views.labctl.containers", return_value=[]):
+            state = views._lab_state(req)
+        self.assertIn("db01", state["clock_machines"])
+        self.assertNotIn("attacker", state["clock_machines"])

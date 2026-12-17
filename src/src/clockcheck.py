@@ -104,10 +104,12 @@ def _sync_lines(conn):
         if not SYNC_HINT.search(raw):
             continue
         hit = _windows_time_change(raw) if e["log_format"] == parsers.WINEVT else sync_correction(raw)
-        if hit and abs(hit[0]) >= MIN_SECONDS:
+        # A small check-only reading is kept too: after a clock was put right it shows the error is gone.
+        if hit and (abs(hit[0]) >= MIN_SECONDS or hit[2] == "measure"):
             found[e["source_file"]].append({"utc": e["timestamp_utc"], "id": e["id"], "correction": hit[0],
                                             "tool": hit[1], "how": hit[2], "raw": raw})
-    return found
+    # a source whose clock was never measured off by MIN_SECONDS or more has nothing to report
+    return {k: v for k, v in found.items() if any(abs(x["correction"]) >= MIN_SECONDS for x in v)}
 
 
 def scan_bytes(data: bytes):
@@ -224,20 +226,19 @@ def check(conn, settings: dict) -> list[dict]:
 
     for source, lines in sorted(_sync_lines(conn).items()):
         applied = (settings.get(source) or {}).get("skew_seconds", 0) or 0
+        measures = [x for x in lines if x["how"] == "measure"]
+        if measures:
+            findings.append(_measured(conn, source, measures, applied))
+            continue
+        lines = [x for x in lines if abs(x["correction"]) >= MIN_SECONDS]
         first = min(lines, key=lambda x: (x["utc"], x["id"]))
         n = first["correction"]
         later = conn.execute("SELECT COUNT(*) FROM timeline_events WHERE source_file = ? AND "
                              "(timestamp_utc > ? OR (timestamp_utc = ? AND id > ?))",
                              (source, first["utc"], first["utc"], first["id"])).fetchone()[0]
-        if first["how"] == "measure":
-            why = (f"{first['tool']} checked this server's clock against a time server and found it "
-                   f"{abs(n):.3f} s {'slow' if n > 0 else 'fast'} without correcting it, so {n:+.0f} s must "
-                   f"be added to every time this server wrote.")
-            later = 0
-        else:
-            why = (f"{first['tool']} on this server measured its own clock {abs(n):.3f} s "
-                   f"{'slow' if n > 0 else 'fast'}, so {n:+.0f} s must be added to the times it wrote before "
-                   f"that line.")
+        why = (f"{first['tool']} on this server measured its own clock {abs(n):.3f} s "
+               f"{'slow' if n > 0 else 'fast'}, so {n:+.0f} s must be added to the times it wrote before "
+               f"that line.")
         if later:
             why += (f" {later} line(s) come after it and were written with the clock already "
                     f"{'stepped' if first['how'] == 'step' else 'being corrected'}: a skew for the whole "
@@ -263,6 +264,43 @@ def check(conn, settings: dict) -> list[dict]:
         findings.append(_finding(fix, "pair", round(applied - lag), applied, confidence, why, [],
                                  reference=ref, matches=len(deltas), spread=spread))
     return findings
+
+
+def _off_words(n: float) -> str:
+    return "right (within 1 s)" if abs(n) < MIN_SECONDS else f"{abs(n):.3f} s {'slow' if n > 0 else 'fast'}"
+
+
+def _measured(conn, source, measures, applied) -> dict:
+    """
+    Check-only readings (chronyd -Q): the clock was measured, not corrected, so each reading holds for
+    the lines around it. The newest reading is the clock as it is now. When the readings changed (someone
+    set the clock while the server was logging) the lines written before the change carry the old error,
+    and one skew for the whole file cannot put both parts right: that is said, not hidden.
+    """
+    measures = sorted(measures, key=lambda x: x["id"])      # file order: a changed clock breaks time order
+    n = measures[-1]["correction"]
+    i = len(measures) - 1
+    while i > 0 and abs(measures[i - 1]["correction"] - n) <= TOLERANCE:
+        i -= 1
+    tool = measures[-1]["tool"]
+    shown = round(n) if abs(n) >= MIN_SECONDS else 0
+    why = (f"{tool} checked this server's clock against a time server and found it {_off_words(n)} "
+           f"without correcting it, so {shown:+d} s must be added to every time this server wrote")
+    if i == 0:
+        return _finding(source, "sync", shown, applied, "high", why + ".", [x["raw"] for x in measures[:3]],
+                        after=0)
+    since = measures[i]
+    before = conn.execute("SELECT COUNT(*) FROM timeline_events WHERE source_file = ? AND id < ?",
+                          (source, since["id"])).fetchone()[0]
+    prev = measures[i - 1]["correction"]
+    changes = sum(1 for a, b in zip(measures, measures[1:]) if abs(a["correction"] - b["correction"]) > TOLERANCE)
+    why += (f" from its newest reading on. The clock was changed while the server was logging "
+            f"({changes} change{'s' if changes != 1 else ''}): the reading before was {_off_words(prev)}, so the "
+            f"{before} line(s) written before the change need "
+            f"{(round(prev) if abs(prev) >= MIN_SECONDS else 0):+d} s instead. A skew for the whole file puts "
+            f"only the lines after the change right; check the earlier ones by hand.")
+    return _finding(source, "sync", shown, applied, "medium", why,
+                    [measures[i - 1]["raw"], since["raw"]], after=0, before=before, changed=changes)
 
 
 def _finding(source, kind, suggested, applied, confidence, why, evidence, **extra) -> dict:

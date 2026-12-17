@@ -192,6 +192,7 @@
     }
     $("lab-job").textContent = text;
     renderSpeed(lab, !!running["normal-traffic"], busy);
+    renderClockControl(lab, running, busy);
     renderAttackMenu(lab, !!running.attacker, busy);
   }
 
@@ -247,6 +248,101 @@
     } finally {
       speedUi.pending = false;
       speedUi.dragging = false;
+      renderLab();
+    }
+  });
+
+  // ---------------------------------------------------------------- server clock control
+  // Pick a lab server, set how far its clock is off (+ fast, - slow) and apply. The server's syslogd
+  // stamps every line with the wrong time from then on, and its chronyd check logs the error; ARIXA's
+  // clock check finds that line and the "clock is off" card below appears. Nothing here tells ARIXA.
+  const CLOCK_STEP = 30;
+  const clockUi = { built: false, pending: false, reading: null, known: {}, shownFor: null };
+  const durText = (a) => a >= 60 ? `${+(a / 60).toFixed(1)} min` : `${a} s`;
+  const clockText = (v) => v === 0 ? "0 s (right)"
+    : `${v > 0 ? "+" : "\u2212"}${Math.abs(v)} s (${durText(Math.abs(v))} ${v > 0 ? "fast" : "slow"})`;
+
+  function clockLimit() { return (state.data && state.data.lab.clock_limit) || 3600; }
+
+  function clockValue() {
+    const v = Math.round(Number($("clock-seconds").value));
+    return Number.isFinite(v) ? clamp(v, -clockLimit(), clockLimit()) : 0;
+  }
+
+  async function readClock(machine) {
+    clockUi.reading = machine;
+    try {
+      const r = await fetch("/api/lab/clock-read/", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ machine }) });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) clockUi.known[machine] = d.seconds;
+      else $("clock-note").textContent = d.error || `Could not read the clock (HTTP ${r.status})`;
+    } finally {
+      clockUi.reading = null;
+      renderLab();
+    }
+  }
+
+  function renderClockControl(lab, running, busy) {
+    const machines = lab.clock_machines || [];
+    const row = $("clock-row");
+    if (!machines.length) { row.hidden = true; return; }
+    row.hidden = false;
+    const sel = $("clock-machine");
+    if (!clockUi.built) {
+      sel.innerHTML = machines.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      sel.value = machines.includes("db01") ? "db01" : machines[0];
+      const lim = lab.clock_limit || 3600;
+      $("clock-seconds").min = -lim; $("clock-seconds").max = lim;
+      clockUi.built = true;
+    }
+    const m = sel.value;
+    const up = !!running[m];
+    for (const k of Object.keys(clockUi.known)) if (!running[k]) delete clockUi.known[k];   // stopped: re-read later
+    if (up && !busy && clockUi.known[m] === undefined && !clockUi.reading && !clockUi.pending) readClock(m);
+    const now = clockUi.known[m];
+    if (now !== undefined && clockUi.shownFor !== m) { $("clock-seconds").value = now; clockUi.shownFor = m; }
+    $("clock-now").textContent = up && now !== undefined ? `now ${clockText(now)}` : "";
+    const off = !up || busy || clockUi.pending || clockUi.reading === m;
+    for (const id of ["clock-minus", "clock-plus", "clock-seconds", "clock-set"]) $(id).disabled = off;
+    sel.disabled = busy || clockUi.pending;
+    if (!up) $("clock-note").textContent = Object.keys(running).length && Object.values(running).some(Boolean)
+      ? `${m} is not running.` : "Start the lab to change a server's clock.";
+    else if ($("clock-note").dataset.kind !== "result") $("clock-note").textContent = "";
+  }
+
+  $("clock-machine").addEventListener("change", () => {
+    clockUi.shownFor = null;
+    delete clockUi.known[$("clock-machine").value];       // read it fresh from the container
+    $("clock-note").textContent = ""; $("clock-note").dataset.kind = "";
+    renderLab();
+  });
+  for (const [id, step] of [["clock-minus", -CLOCK_STEP], ["clock-plus", CLOCK_STEP]]) {
+    $(id).addEventListener("click", () => { $("clock-seconds").value = clamp(clockValue() + step, -clockLimit(), clockLimit()); });
+  }
+  $("clock-seconds").addEventListener("change", () => { $("clock-seconds").value = clockValue(); });
+  $("clock-set").addEventListener("click", async () => {
+    const machine = $("clock-machine").value, seconds = clockValue();
+    $("clock-seconds").value = seconds;
+    clockUi.pending = true;
+    const note = $("clock-note");
+    note.dataset.kind = "result"; note.textContent = `Setting ${machine}'s clock\u2026`;
+    renderLab();
+    try {
+      const r = await fetch("/api/lab/clock/", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ machine, seconds }) });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) {
+        clockUi.known[machine] = d.seconds;
+        note.textContent = d.seconds === 0
+          ? `${machine}'s clock is right again. Its time daemon logs that within a few seconds.`
+          : `${machine}'s clock now runs ${durText(Math.abs(d.seconds))} ${d.seconds > 0 ? "fast" : "slow"}. ` +
+            "Watch its chronyd line arrive and the clock card appear below.";
+      } else {
+        note.textContent = d.error || `Could not change the clock (HTTP ${r.status})`;
+      }
+    } finally {
+      clockUi.pending = false;
       renderLab();
     }
   });
@@ -459,16 +555,21 @@
     const box = $("clock-banner");
     const f = (state.data.clock || []).filter((x) => x.status === "suggest");
     const fixed = (state.data.clock || []).filter((x) => x.status === "consistent" && x.applied_skew);
+    const sec = (v) => `${v > 0 ? "+" : ""}${v} s`;
     if (f.length) {
-      const x = f[0];
       box.className = "card live-card clock-banner";
-      box.innerHTML = `<div><b>&#128336; ${esc(x.source.split("/")[0])}'s clock is off by ${x.suggested_skew > 0 ? "+" : ""}${x.suggested_skew} s</b>
-        <div class="live-note" style="margin:3px 0 0">${esc(x.explain || "")} Until this is applied, its events sit in the wrong place in the timeline and cross-server rules can miss them.</div></div>
-        <button class="btn btn-primary" id="clock-apply" data-source="${esc(x.source)}">Apply ${x.suggested_skew > 0 ? "+" : ""}${x.suggested_skew} s</button>`;
+      box.innerHTML = f.map((x) => {
+        const host = esc(x.source.split("/")[0]), n = x.suggested_skew;
+        const head = n === 0 ? `${host}'s clock is right again`
+          : `${host}'s clock is ${durText(Math.abs(n))} ${n > 0 ? "slow" : "fast"}: ARIXA must add ${sec(n)}`;
+        return `<div class="clock-banner-row"><div><b>&#128336; ${head}</b>
+          <div class="live-note" style="margin:3px 0 0">${esc(x.explain || "")} Until this is applied, its events sit in the wrong place in the timeline and cross-server rules can miss them.</div></div>
+          <button class="btn btn-primary clock-apply-btn" data-source="${esc(x.source)}">Apply ${sec(n)}</button></div>`;
+      }).join("");
       box.style.display = "flex";
     } else if (fixed.length) {
       box.className = "card live-card clock-banner ok";
-      box.innerHTML = fixed.map((x) => `<div>&#10004; <b>${esc(x.source)}</b> corrected by ${x.applied_skew > 0 ? "+" : ""}${x.applied_skew} s; new lines use the same fix. Recorded in the chain of custody.</div>`).join("");
+      box.innerHTML = fixed.map((x) => `<div>&#10004; <b>${esc(x.source)}</b> corrected by ${sec(x.applied_skew)}; new lines use the same fix. Recorded in the chain of custody.</div>`).join("");
       box.style.display = "flex";
     } else {
       box.style.display = "none";
@@ -726,8 +827,8 @@
       else poll();
       return;
     }
-    if (ev.target.id === "clock-apply") {
-      const b = ev.target;
+    if (ev.target.closest(".clock-apply-btn")) {
+      const b = ev.target.closest(".clock-apply-btn");
       b.disabled = true; b.textContent = "Re-reading the sealed evidence…";
       const r = await fetch("/api/clock-apply/", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source: b.dataset.source }) });

@@ -3,6 +3,7 @@ Tests for the lab attack whitelist (src/labctl.py).   Run with:   python -m pyte
 No Docker is launched here: these cover only the validation that keeps anything a caller
 types off the command line, plus the catalog and the argv builder.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -170,3 +171,86 @@ def test_a_failed_run_reports_why_instead_of_not_flagged(monkeypatch):
     labctl.start_attack("bruteforce", "normal")
     at = _wait_attack()
     assert "exit code 255" in at["error"]
+
+
+# ------------------------------------------------------------------ server clock control
+@pytest.mark.parametrize("machine", ["", "attacker", "normal-traffic", "db01; id", "../db01", None])
+def test_unknown_clock_machine_is_rejected_before_docker_runs(machine, monkeypatch):
+    called = []
+    monkeypatch.setattr(labctl, "_docker_quick", lambda *a, **k: called.append(a))
+    with pytest.raises(ValueError):
+        labctl.set_clock(machine, 60)
+    with pytest.raises(ValueError):
+        labctl.read_clock(machine)
+    assert not called
+
+
+@pytest.mark.parametrize("seconds", [None, "", "fast", 1.5, "1; rm -rf /", 3601, -3601, True, float("nan"), [60]])
+def test_bad_clock_offset_is_rejected_before_docker_runs(seconds, monkeypatch):
+    called = []
+    monkeypatch.setattr(labctl, "_docker_quick", lambda *a, **k: called.append(a))
+    with pytest.raises(ValueError):
+        labctl.set_clock("db01", seconds)
+    assert not called
+
+
+@pytest.mark.parametrize("seconds,expect", [(300, 300), ("-180", -180), (0, 0), ("3600", 3600), (-3600.0, -3600)])
+def test_clock_offset_goes_through_stdin_never_the_command_line(seconds, expect, monkeypatch):
+    calls = []
+
+    def fake(args, stdin=None):
+        calls.append((args, stdin))
+        return subprocess.CompletedProcess(args, 0, "-180\n" if args[-2] == "cat" else "", "")
+
+    monkeypatch.setattr(labctl, "_docker_quick", fake)
+    monkeypatch.setitem(labctl._job, "running", False)
+    assert labctl.set_clock("web01", seconds) == expect
+    assert [a[-3:] for a, _ in calls] == [["web01", "cat", labctl.CLOCK_FILE], ["web01", "tee", labctl.CLOCK_FILE]]
+    assert calls[-1][1] == f"{expect}\n"
+
+
+def test_clock_control_explains_an_old_lab_image_and_a_stopped_server(monkeypatch):
+    monkeypatch.setitem(labctl._job, "running", False)
+    monkeypatch.setattr(labctl, "_docker_quick", lambda args, stdin=None: subprocess.CompletedProcess(
+        args, 1, "", "cat: /tmp/arixa_clock_offset: No such file or directory"))
+    with pytest.raises(RuntimeError, match="Stop, then Start"):
+        labctl.set_clock("db01", 60)
+    monkeypatch.setattr(labctl, "_docker_quick", lambda args, stdin=None: subprocess.CompletedProcess(
+        args, 1, "", "service \"db01\" is not running"))
+    with pytest.raises(RuntimeError, match="not running"):
+        labctl.read_clock("db01")
+
+
+def test_every_clock_machine_is_a_lab_server_with_syslogd():
+    compose = labctl.COMPOSE.read_text(encoding="utf-8")
+    for m in labctl.CLOCK_MACHINES:
+        assert f"hostname: {m}" in compose
+    syslogd = (labctl.LAB_DIR / "server" / "syslogd.py").read_text(encoding="utf-8")
+    assert f'OFFSET_FILE = "{labctl.CLOCK_FILE}"' in syslogd
+    assert f"OFFSET_LIMIT = {labctl.CLOCK_LIMIT}" in syslogd
+
+
+def test_lab_syslogd_follows_a_changed_clock(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lab_syslogd", labctl.LAB_DIR / "server" / "syslogd.py")
+    syslogd = importlib.util.module_from_spec(spec)
+    monkeypatch.setenv("CLOCK_OFFSET_SECONDS", "-180")
+    spec.loader.exec_module(syslogd)
+    log, offset_file = tmp_path / "auth.log", tmp_path / "offset"
+    monkeypatch.setattr(syslogd, "LOG", str(log))
+    monkeypatch.setattr(syslogd, "OFFSET_FILE", str(offset_file))
+    assert syslogd.offset() == -180                               # no file yet: the start value
+    offset_file.write_text("300\n", encoding="utf-8")
+    syslogd._offset["checked"] = 0.0
+    assert syslogd.offset() == 300
+    offset_file.write_text("99999\n", encoding="utf-8")         # out of range: ignored
+    os.utime(offset_file, (1, 1))
+    syslogd._offset["checked"] = 0.0
+    assert syslogd.offset() == 300
+    offset_file.write_text("0\n", encoding="utf-8")
+    os.utime(offset_file, (2, 2))
+    syslogd._offset["checked"] = 0.0
+    syslogd.clock_check()                                         # right clock, no change: nothing logged
+    assert not log.exists() or "chronyd" not in log.read_text(encoding="utf-8")
+    syslogd.clock_check(changed=True)                             # just put right: measured and logged
+    assert "System clock wrong by 0.000412 seconds (ignored)" in log.read_text(encoding="utf-8")

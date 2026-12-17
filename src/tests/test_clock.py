@@ -167,3 +167,43 @@ def test_a_measured_error_not_yet_applied_widens_the_margin():
     assert clockcheck._uncertainty(None) == clockcheck.UNCHECKED_SECONDS
     pair = {"kind": "pair", "confidence": "high", "suggested_skew": 0, "applied_skew": 0, "spread": 4}
     assert clockcheck._uncertainty(pair) == 8
+
+
+# ---------------------------------------------------------------------------
+# A clock changed while the server was logging (the Live Lab's clock control)
+# ---------------------------------------------------------------------------
+def _measured_case(tmp_path, readings, skew=0):
+    """auth.log with a check-only chronyd reading, then one sshd line, for each value in `readings`."""
+    lines = []
+    for k, n in enumerate(readings):
+        lines.append(f"Oct  9 05:{2 * k:02d}:00 db01 chronyd[61]: System clock wrong by {n:.6f} seconds (ignored)")
+        lines.append(f"Oct  9 05:{2 * k + 1:02d}:00 db01 sshd[{k + 1}]: Accepted password for a from 10.0.0.1 port {k + 1} ssh2")
+    log = tmp_path / "auth.log"
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    pipeline.ingest([log], verbose=False, overrides={"timezone": "UTC", "skew_seconds": skew})
+    return clockcheck.check(database.connect(), pipeline.load_source_settings())
+
+
+def test_a_steady_measured_clock_is_one_high_confidence_finding(case, tmp_path):
+    (f,) = _measured_case(tmp_path, [180.000412, 180.000412, 180.000412])
+    assert f["suggested_skew"] == 180 and f["confidence"] == "high" and f["status"] == "suggest"
+    assert "changed" not in f and "changed while" not in f["explain"]
+
+
+def test_a_clock_changed_mid_log_uses_the_newest_reading_and_says_so(case, tmp_path):
+    (f,) = _measured_case(tmp_path, [180.000412, 180.000412, -299.999588, -299.999588])
+    assert f["suggested_skew"] == -300 and f["confidence"] == "medium"
+    assert f["changed"] == 1 and f["before"] == 4                 # 2 readings + 2 sshd lines before the change
+    assert "180.000 s slow" in f["explain"] and "300.000 s fast" in f["explain"]
+    assert "check the earlier ones by hand" in f["explain"]
+    assert "-299.999588" in f["evidence"][1] and "180.000412" in f["evidence"][0]
+
+
+def test_a_clock_put_right_again_is_seen(case, tmp_path):
+    (f,) = _measured_case(tmp_path, [180.000412, 0.000412], skew=180)
+    assert f["suggested_skew"] == 0 and f["applied_skew"] == 180 and f["status"] == "suggest"
+    assert "right (within 1 s)" in f["explain"]
+
+
+def test_a_clock_that_was_always_right_is_not_a_finding(case, tmp_path):
+    assert _measured_case(tmp_path, [0.000412, 0.000412]) == []

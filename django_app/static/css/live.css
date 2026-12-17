@@ -150,6 +150,24 @@
 .speed-ticks { display: flex; justify-content: space-between; margin-top: 3px; padding: 0 2px;
   font-family: 'JetBrains Mono', Consolas, monospace; font-size: 0.68rem; color: var(--faint); }
 .speed-ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; }
+.clock-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.clock-controls select { width: auto; min-width: 130px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 0.86rem; }
+.clock-stepper { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 8px;
+  overflow: hidden; background: var(--surface); }
+.clock-step { width: 38px; border: 0; background: var(--surface2); color: var(--text); font-size: 1.1rem; font-weight: 700;
+  cursor: pointer; }
+.clock-step:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.clock-stepper input { width: 84px; border: 0; border-left: 1px solid var(--border); background: transparent; color: var(--text);
+  text-align: right; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 0.95rem; font-weight: 700; padding: 7px 2px 7px 6px;
+  -moz-appearance: textfield; appearance: textfield; }
+.clock-stepper input::-webkit-outer-spin-button, .clock-stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.clock-unit { display: flex; align-items: center; padding: 0 8px 0 3px; border-right: 1px solid var(--border);
+  font-family: 'JetBrains Mono', Consolas, monospace; font-size: 0.85rem; color: var(--muted); }
+.clock-controls :disabled { opacity: 0.45; cursor: not-allowed; }
+.clock-help { margin: 8px 0 0; font-size: 0.78rem; color: var(--muted); max-width: 820px; line-height: 1.45; }
+.clock-banner-row + .clock-banner-row { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.clock-banner-row { display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; width: 100%; }
 
 /* Lab status light + coloured Start / Stop */
 .lab-light { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 20px;

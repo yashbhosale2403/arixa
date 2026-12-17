@@ -2904,6 +2904,7 @@ document.addEventListener("DOMContentLoaded", () => {
     "#chip-evidence-slot", "section.kpis", "#tab-overview .kc", "#tab-overview .table-detections tbody",
     "#detections-table-container tbody", "#detections-card-container",
     "#evidence-integrity-banner", "#evidence-manifest-tbody", "#custody-log-tbody", "#tab-gaps",
+    "#timeline-clock-live",
   ];
   const LIVE_POLL_MS = 3000, LIVE_MIN_GAP_MS = 4000;
   const hasCase = !!document.getElementById("tab-overview");
@@ -2944,6 +2945,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (sel === "#evidence-manifest-tbody" && evidenceShowAll) { loadAllEvidence(); return; }
           cur.innerHTML = fresh.innerHTML;
           if (sel === "section.kpis") { applyKpis(lastKpis); return; }   // numbers just change, no flash
+          if (sel === "#timeline-clock-live") return;   // event counts change on every poll: no flash
           cur.classList.remove("live-flash");
           void cur.offsetWidth;                      // restart the highlight animation
           cur.classList.add("live-flash");

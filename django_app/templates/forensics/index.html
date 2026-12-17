@@ -561,6 +561,7 @@
          TAB: TIMELINE
          ========================================================================= -->
     <div id="tab-timeline" class="tab-pane" style="display:none">
+      <div id="timeline-clock-live">{# refreshed live (LIVE_REGIONS in app.js), so a clock that changes shows up here #}
       {% if clock_status %}
       <div class="section">Clock Check: Can We Trust the Order?</div>
       <div class="card clk-panel" id="clock-panel">
@@ -591,7 +592,7 @@
                 <td class="clk-num">
                   {% if s.error is None %}<span class="clk-muted">not measured</span>
                   {% elif s.error == 0 %}0 s <span class="clk-muted">(clock right)</span>
-                  {% else %}<b>{{ s.error|stringformat:"+d" }} s</b> <span class="clk-muted">({% if s.error > 0 %}slow{% else %}fast{% endif %}{% if s.error_min >= 1 or s.error_min <= -1 %}, {{ s.error_min }} min{% endif %})</span>{% endif %}
+                  {% else %}<b>{{ s.error|stringformat:"+d" }} s</b> <span class="clk-muted">({% if s.error > 0 %}slow{% else %}fast{% endif %}{% if s.error_min >= 1 %}, {{ s.error_min }} min{% endif %})</span>{% endif %}
                 </td>
                 <td>
                   {% if s.how == "sync" %}&#128336; Clock-sync line{% elif s.how == "pair" %}&#128279; Central log copy{% else %}<span class="clk-muted">&mdash; no clock evidence</span>{% endif %}
@@ -631,6 +632,7 @@
         </div>
       </div>
       {% endif %}
+      </div>
 
       <div class="section">Event Activity Over Time (UTC)</div>
       <div class="card tl-chart-card">

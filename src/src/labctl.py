@@ -213,6 +213,70 @@ def speed(can_read: bool = True) -> float | None:
     return _speed["value"]
 
 
+# ---------------------------------------------------------------------------- server clocks
+# The Live Lab page can make any lab server's clock wrong on purpose. Only a whitelisted machine and a
+# whole number of seconds are accepted; the number goes into the container through stdin (tee), so
+# nothing a caller sends reaches a command line. The server's syslogd.py re-reads the file every
+# second, and its chronyd check logs the new error at once: that line is what ARIXA's clock check reads.
+CLOCK_MACHINES = ("web01", "bastion", "app01", "dc01", "db01", "files01", "ws01")
+CLOCK_LIMIT = 3600                       # seconds either way; more than an hour reads as a time-zone error
+CLOCK_FILE = "/tmp/arixa_clock_offset"
+
+
+def _clock_args(machine: str, command: str) -> list[str]:
+    """docker argv to read or write one server's clock-offset file."""
+    if machine not in CLOCK_MACHINES:
+        raise ValueError("Pick one of the lab servers: " + ", ".join(CLOCK_MACHINES) + ".")
+    tool = {"write": ["tee", CLOCK_FILE], "read": ["cat", CLOCK_FILE]}[command]
+    return ["compose", "-p", PROJECT, "-f", str(COMPOSE), "exec", "-T", machine, *tool]
+
+
+def _as_clock(seconds) -> int:
+    if isinstance(seconds, bool):
+        seconds = None
+    try:
+        v = float(seconds)
+    except (TypeError, ValueError):
+        v = None
+    if v is None or v != v or v != int(v) or abs(v) > CLOCK_LIMIT:
+        raise ValueError(f"The clock offset must be a whole number of seconds from -{CLOCK_LIMIT} to +{CLOCK_LIMIT}.")
+    return int(v)
+
+
+def read_clock(machine: str) -> int:
+    """The clock error (seconds, + = fast) a lab server is running with now."""
+    args = _clock_args(machine, "read")
+    try:
+        out = _docker_quick(args)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Docker did not answer in time. Try again.")
+    if out.returncode != 0:
+        if "No such file" in (out.stdout + out.stderr):
+            raise RuntimeError(f"{machine} runs an older lab image without the clock control. "
+                               "Press Stop, then Start, to rebuild it.")
+        raise RuntimeError(f"{machine} is not running. Start the lab first.")
+    try:
+        return int(round(float(out.stdout.strip())))
+    except ValueError:
+        raise RuntimeError(f"{machine} reported an unreadable clock offset.")
+
+
+def set_clock(machine: str, seconds) -> int:
+    """Make `machine`'s clock run `seconds` fast (negative = slow). Returns the value set."""
+    v = _as_clock(seconds)
+    args = _clock_args(machine, "write")
+    if _job["running"]:
+        raise RuntimeError(f"'{_job['action']}' is still running")
+    read_clock(machine)                       # running, and new enough to have the control
+    try:
+        out = _docker_quick(args, stdin=f"{v}\n")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Docker did not answer in time. Try again.")
+    if out.returncode != 0:
+        raise RuntimeError(f"{machine} is not running. Start the lab first.")
+    return v
+
+
 _job = {"action": None, "running": False, "started": None, "finished": None, "ok": None, "output": []}
 _ATTACK_BLANK = {"running": False, "step": 0, "label": "", "started": None, "finished": None,
                  "lines": [], "name": None, "level": None, "title": "", "mitre": "", "target": "",

@@ -72,6 +72,28 @@
         <div class="speed-ticks" id="lab-speed-ticks" aria-hidden="true"></div>
       </div>
     </div>
+    <div class="speed-row clock-row" id="clock-row" hidden>
+      <div class="speed-head">
+        <label for="clock-machine">Server clock</label>
+        <span class="speed-value" id="clock-now"></span>
+        <span class="speed-note" id="clock-note"></span>
+      </div>
+      <div class="clock-controls">
+        <select id="clock-machine" aria-label="Lab server whose clock to change"></select>
+        <div class="clock-stepper" role="group" aria-label="Clock offset in seconds">
+          <button type="button" class="clock-step" id="clock-minus" aria-label="30 seconds slower">&minus;</button>
+          <input type="number" id="clock-seconds" value="0" step="30" min="-3600" max="3600" inputmode="numeric"
+                 aria-label="Clock offset in seconds, plus is fast, minus is slow" aria-describedby="clock-help">
+          <span class="clock-unit" aria-hidden="true">s</span>
+          <button type="button" class="clock-step" id="clock-plus" aria-label="30 seconds faster">+</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="clock-set">Apply clock skew</button>
+      </div>
+      <p class="clock-help" id="clock-help"><b>+</b> makes the server's clock run fast, <b>&minus;</b> slow (each click is 30 s;
+        type any whole number up to &plusmn;3600). Every line the server writes from then on carries the wrong time. Its time daemon
+        (chronyd) checks the clock against a time server at once and every 2 minutes and logs the error; ARIXA reads that line and
+        shows a &ldquo;clock is off&rdquo; card below with the fix to apply. Set 0 to put the clock right again.</p>
+    </div>
     <div class="live-servers" id="servers"></div>
     <div class="machine-detail" id="machine-detail" hidden aria-live="polite"></div>
 

@@ -126,7 +126,7 @@ def _clock_context(conn, stats) -> dict:
     for s in status:
         s["name"] = s["host"] or s["source"].replace("\\", "/").rsplit("/", 1)[-1]
         s["file"] = s["source"].replace("\\", "/").rsplit("/", 1)[-1]
-        s["error_min"] = None if s["error"] is None else round(s["error"] / 60, 1)
+        s["error_min"] = None if s["error"] is None else round(abs(s["error"]) / 60, 1)   # "fast"/"slow" gives the sign
     return {"clock_status": status, "clock_unchecked": sum(1 for s in status if not s["checked"]),
             "order_flags": {"pairs": flags["pairs"][:8], "count": flags["count"]}}
 
@@ -154,8 +154,9 @@ def _clock_findings(conn) -> list:
         clock_settings = {k: {f: v.get(f) for f in ("timezone", "skew_seconds", "year", "host")}
                           for k, v in settings_now.items() if isinstance(v, dict)}
         same_settings = _clock_cache["settings"] == clock_settings
+        fresh = time.time() < _clock_cache.get("fresh_until", 0)   # a lab clock was just changed
         if same_settings and (_clock_cache["events"] == events_now
-                              or (time.time() - _clock_cache["at"] < CLOCK_REUSE_SECONDS
+                              or (not fresh and time.time() - _clock_cache["at"] < CLOCK_REUSE_SECONDS
                                   and _clock_cache["events"][0] == events_now[0] and _streaming_now())):
             return copy.deepcopy(_clock_cache["value"])
         value = clockcheck.check(conn, settings_now)
@@ -1967,6 +1968,8 @@ def _lab_state(request, catalog=True) -> dict:
         traffic_up = any(c["service"] == "normal-traffic" and c["state"] == "running" for c in state["containers"])
         state["speed"] = labctl.speed(can_read=traffic_up and not labctl.job()["running"]) if traffic_up else None
     state["speeds"] = list(labctl.SPEEDS) if on else []
+    state["clock_machines"] = list(labctl.CLOCK_MACHINES) if on else []
+    state["clock_limit"] = labctl.CLOCK_LIMIT
     if on:
         state["attack"]["detected"] = _attack_detections(state["attack"])
     return state
@@ -2064,6 +2067,26 @@ def api_lab_control(request, action):
                 body = {}
             # Checked against labctl.SPEEDS; only that number is written, through stdin.
             labctl.set_speed(body.get("speed"))
+        elif action in ("clock", "clock-read"):
+            try:
+                body = json.loads(request.body or b"{}")
+            except (ValueError, TypeError):
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            # The machine is checked against labctl.CLOCK_MACHINES and the number against CLOCK_LIMIT;
+            # only that whole number is written, through stdin.
+            machine = str(body.get("machine", ""))
+            if action == "clock":
+                seconds = labctl.set_clock(machine, body.get("seconds"))
+                # its chronyd line lands within seconds: re-check clocks on every poll for a while
+                _clock_cache["fresh_until"] = time.time() + 30
+                evidence.log_custody("LIVE_LAB_CLOCK_SET", {
+                    "machine": machine, "clock_offset_seconds": seconds,
+                    "note": "lab exercise: this server's clock was set wrong on purpose from the Live Lab page"})
+            else:
+                seconds = labctl.read_clock(machine)
+            return JsonResponse({"success": True, "machine": machine, "seconds": seconds})
         else:
             return JsonResponse({"error": "unknown action"}, status=404)
     except ValueError as exc:
